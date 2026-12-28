@@ -7,11 +7,12 @@ this file owns what applies everywhere.
 
 ## Project overview
 
-- Pipeline: WoW combat log → C++20 engine (parse, identify, predict, assign) →
+- Pipeline: WoW combat log → C++23 engine (parse, identify, predict, assign) →
   newline-framed JSON over TCP 9999 → Python Discord bot → ElevenLabs TTS → voice.
 - C++ lives in `include/` (headers, static game data), `src/` (parser, engine,
   line reader/writer, socket sender), and `tests/` (GoogleTest). The testable
   core is the `ShotCallerLib` target; keep it free of file, socket, and thread I/O.
+  File and socket code belongs in `ShotCallerIo`.
 - Python lives in `discord_bot/` (socket listener, TTS playback, Discord commands).
 - `include/constants.h` is static game knowledge. Changing it changes runtime
   behavior and is covered by `tests/test_constants.cpp`; update tests with it.
@@ -67,9 +68,9 @@ python -m pytest discord_bot/tests
 Every change must pass CI, or the exact local equivalent when CI is unavailable.
 CI is expected to run on Linux and cover:
 
-1. Configure + build with warnings as errors (GCC, and Clang where practical).
+1. Configure + build with warnings as errors (GCC optimized build, Clang sanitizer build).
 2. `ctest --output-on-failure`.
-3. ASan + UBSan build and tests.
+3. ASan + UBSan build and tests (Clang).
 4. `clang-format --dry-run --Werror` over `src/`, `include/`, and `tests/`.
 5. Python: install dev requirements and run `pytest`.
 6. `actionlint` and `zizmor .github/workflows` over the workflows. Pin actions to commit SHAs with
@@ -96,7 +97,7 @@ Rules:
 
 ### Language & dependencies
 
-- C++20 or later. Standard library only; no new third-party C++ dependencies.
+- C++23. Standard library only; no new third-party C++ dependencies.
 
 ### Initialization
 

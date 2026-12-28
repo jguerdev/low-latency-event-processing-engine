@@ -3,6 +3,7 @@ Build/
 cmake-build-*/
 build-*/
 out/
+output/
 .cache/
 
 CMakeCache.txt
