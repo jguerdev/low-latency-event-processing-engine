@@ -19,7 +19,7 @@ WoWCombatLog.txt → C++ engine → newline-framed JSON over TCP 9999 → Discor
 ## Prerequisites
 
 - CMake 3.20 or newer
-- A C++20 compiler (GCC or Clang)
+- A C++23 compiler (CI uses GCC 15 and Clang 22)
 - Python 3.10 or newer for the bot
 - FFmpeg on `PATH` for voice playback
 
@@ -28,12 +28,12 @@ WoWCombatLog.txt → C++ engine → newline-framed JSON over TCP 9999 → Discor
 ```bash
 cmake -B build -S . -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build build -j"$(nproc)"
-ctest --test-dir build --output-on-failure
+ctest --test-dir build --output-on-failure -j"$(nproc)"
 
 # Sanitizers, warnings as errors
 cmake -B build-san -S . -DSHOTCALLER_ENABLE_SANITIZERS=ON -DSHOTCALLER_WARNINGS_AS_ERRORS=ON
 cmake --build build-san -j"$(nproc)"
-ctest --test-dir build-san --output-on-failure
+ctest --test-dir build-san --output-on-failure -j"$(nproc)"
 
 # Python bot
 python3 -m venv .venv && . .venv/bin/activate

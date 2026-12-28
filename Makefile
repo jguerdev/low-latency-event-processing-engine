@@ -5,7 +5,7 @@ build:
 	cmake --build build -j"$$(nproc)"
 
 test: build
-	ctest --test-dir build --output-on-failure
+	ctest --test-dir build --output-on-failure -j"$$(nproc)"
 
 format:
 	clang-format -i src/*.cpp include/*.h tests/*.cpp
