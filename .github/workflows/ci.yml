@@ -27,7 +27,8 @@ jobs:
           - name: thread-sanitizer
             compiler: clang++-22
             sanitizers: "OFF"
-            cxxflags: -fsanitize=thread -fno-omit-frame-pointer -g
+            cxxflags: -fsanitize=thread -fno-omit-frame-pointer
+            build_type: Debug
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -61,10 +62,12 @@ jobs:
         env:
           CXX: ${{ matrix.compiler }}
           CXXFLAGS: ${{ matrix.cxxflags }}
+          BUILD_TYPE: ${{ matrix.build_type }}
           SANITIZERS: ${{ matrix.sanitizers }}
         run: >-
           cmake -G Ninja -B build -S .
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DCMAKE_BUILD_TYPE="$BUILD_TYPE"
           -DSHOTCALLER_ENABLE_SANITIZERS="$SANITIZERS"
           -DSHOTCALLER_WARNINGS_AS_ERRORS=ON
       - name: Build
@@ -85,7 +88,21 @@ jobs:
         run: >-
           pipx run clang-format==23.1.8 --dry-run --Werror
           src/*.cpp include/*.h tests/*.cpp
-      - name: Run clang-tidy
+      - name: Lint workflows
+        run: pipx run --spec actionlint-py==1.7.12.25 actionlint
+      - name: Audit workflow security
+        run: pipx run zizmor==1.33.1 .github/workflows
+
+  clang-tidy:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Analyze
         env:
           CXX: clang++-22
         run: |
@@ -94,10 +111,6 @@ jobs:
           clang-tidy --version
           printf '%s\0' src/*.cpp tests/*.cpp |
             xargs -0 -P "$(nproc)" -n 1 clang-tidy -p build --quiet
-      - name: Lint workflows
-        run: pipx run --spec actionlint-py==1.7.12.25 actionlint
-      - name: Audit workflow security
-        run: pipx run zizmor==1.33.1 .github/workflows
 
   python:
     runs-on: ubuntu-26.04

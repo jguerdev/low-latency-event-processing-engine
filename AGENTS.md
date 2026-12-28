@@ -52,7 +52,7 @@ cmake --build build-san -j"$(nproc)"
 ctest --test-dir build-san --output-on-failure -j"$(nproc)"
 
 # ThreadSanitizer
-CXXFLAGS="-fsanitize=thread -fno-omit-frame-pointer -g" cmake -B build-tsan -S .
+CXXFLAGS="-fsanitize=thread -fno-omit-frame-pointer" cmake -B build-tsan -S . -DCMAKE_BUILD_TYPE=Debug
 cmake --build build-tsan -j"$(nproc)"
 ctest --test-dir build-tsan --output-on-failure -j"$(nproc)"
 
