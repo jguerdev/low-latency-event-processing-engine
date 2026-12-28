@@ -18,11 +18,13 @@ FFmpeg must be installed and on PATH for voice playback.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import socket
 import sys
 import tempfile
 import threading
+from collections.abc import Coroutine
 
 import discord
 from discord.ext import commands
@@ -71,6 +73,7 @@ VOICES = {
 
 current_voice = "rachel"
 tts_queue: asyncio.Queue = asyncio.Queue()
+background_tasks: set[asyncio.Task] = set()
 last_joined_channel_id: int | None = None
 started = False
 
@@ -118,10 +121,8 @@ async def play_tts(text: str) -> None:
         voice_client.play(discord.FFmpegPCMAudio(audio_path), after=after_playback)
         await finished.wait()
     finally:
-        try:
+        with contextlib.suppress(OSError):
             os.remove(audio_path)
-        except OSError:
-            pass
 
 
 async def playback_consumer() -> None:
@@ -157,12 +158,19 @@ async def publish_status(text: str) -> None:
     await channel.send(text)
 
 
+def start_task(coroutine: Coroutine) -> None:
+    """Runs a coroutine, keeping the reference asyncio needs to not discard it."""
+    task = asyncio.create_task(coroutine)
+    background_tasks.add(task)
+    task.add_done_callback(background_tasks.discard)
+
+
 def handle_incoming(message: dict) -> None:
     """Queues one fresh message; runs on the bot event loop."""
     if protocol.route(message) == "tts":
         tts_queue.put_nowait(message)
         return
-    asyncio.create_task(publish_status(message["text"]))
+    start_task(publish_status(message["text"]))
     if STATUS_TTS:
         tts_queue.put_nowait(message)
 
@@ -197,11 +205,11 @@ async def on_ready() -> None:
     global started
     print(f"{bot.user} is now running!")
     print(f"Current voice: {current_voice}")
-    print(f'Available voices: {", ".join(VOICES.keys())}')
+    print(f"Available voices: {', '.join(VOICES.keys())}")
     if started:
         return
     started = True
-    asyncio.create_task(playback_consumer())
+    start_task(playback_consumer())
     threading.Thread(target=serve_socket, args=(asyncio.get_running_loop(),), daemon=True).start()
 
 
@@ -258,14 +266,12 @@ async def identify(ctx) -> None:
 
 
 @bot.command()
-async def voice(ctx, voice_name: str = None) -> None:
+async def voice(ctx, voice_name: str | None = None) -> None:
     """Change the voice. Usage: !voice [voice_name] or !voice to list"""
     global current_voice
 
     if voice_name is None:
-        voice_list = "\n".join(
-            [f"**{name}** - {get_voice_description(name)}" for name in VOICES.keys()]
-        )
+        voice_list = "\n".join([f"**{name}** - {get_voice_description(name)}" for name in VOICES])
         await ctx.send(f"**Current voice:** {current_voice}\n\n**Available voices:**\n{voice_list}")
         return
 

@@ -91,7 +91,7 @@ jobs:
       - name: Lint workflows
         run: pipx run --spec actionlint-py==1.7.12.25 actionlint
       - name: Audit workflow security
-        run: pipx run zizmor==1.33.1 .github/workflows
+        run: pipx run zizmor==1.33.1 .github
 
   # Split because clang-tidy cannot use the compile cache and would be the slowest job.
   clang-tidy:
@@ -135,5 +135,9 @@ jobs:
           cache-dependency-path: discord_bot/requirements*.txt
       - name: Install dependencies
         run: pip install -r discord_bot/requirements-dev.txt
+      - name: Lint
+        run: ruff check discord_bot && ruff format --check discord_bot
       - name: Test
         run: python -m pytest discord_bot/tests
+      - name: Audit dependencies
+        run: pip-audit
