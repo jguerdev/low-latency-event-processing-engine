@@ -24,6 +24,10 @@ jobs:
           - name: sanitizers
             compiler: clang++-22
             sanitizers: "ON"
+          - name: thread-sanitizer
+            compiler: clang++-22
+            sanitizers: "OFF"
+            cxxflags: -fsanitize=thread -fno-omit-frame-pointer -g
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -56,6 +60,7 @@ jobs:
       - name: Configure
         env:
           CXX: ${{ matrix.compiler }}
+          CXXFLAGS: ${{ matrix.cxxflags }}
           SANITIZERS: ${{ matrix.sanitizers }}
         run: >-
           cmake -G Ninja -B build -S .
@@ -80,6 +85,15 @@ jobs:
         run: >-
           pipx run clang-format==23.1.8 --dry-run --Werror
           src/*.cpp include/*.h tests/*.cpp
+      - name: Run clang-tidy
+        env:
+          CXX: clang++-22
+        run: |
+          cmake -G Ninja -B build -S .
+          pipx install clang-tidy==23.1.8
+          clang-tidy --version
+          printf '%s\0' src/*.cpp tests/*.cpp |
+            xargs -0 -P "$(nproc)" -n 1 clang-tidy -p build --quiet
       - name: Lint workflows
         run: pipx run --spec actionlint-py==1.7.12.25 actionlint
       - name: Audit workflow security

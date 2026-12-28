@@ -80,7 +80,7 @@ int main(int argc, char* argv[])
         socket_sender(message);
     });
 
-    std::jthread shotcall_thread { [&engine](std::stop_token stop_token) {
+    std::jthread shotcall_thread { [&engine](const std::stop_token& stop_token) {
         engine.process_shotcalls(stop_token);
     } };
 

@@ -43,7 +43,7 @@ std::string select_latest_log(const std::string& directory, const std::string& c
         }
 
         const std::string filename = entry.path().filename().string();
-        if (filename.find("WoWCombatLog") == std::string::npos) {
+        if (!filename.contains("WoWCombatLog")) {
             continue;
         }
 
@@ -73,7 +73,7 @@ std::string get_latest_combat_log(const std::string& logs_directory)
         return "";
     }
 
-    const std::string latest_file = select_latest_log(logs_directory);
+    std::string latest_file = select_latest_log(logs_directory);
     if (latest_file.empty()) {
         std::cerr << "No combat log files found in: " << logs_directory << std::endl;
         return "";
@@ -102,7 +102,7 @@ std::size_t replay_file(const std::string& filename, ShotCallEngine& engine)
 }
 
 void monitor_file(const std::string& directory, const std::string& initial_file,
-    ShotCallEngine& engine, std::stop_token stop_token, bool replay)
+    ShotCallEngine& engine, const std::stop_token& stop_token, bool replay)
 {
     std::ifstream log_file { initial_file };
     if (!log_file.is_open()) {

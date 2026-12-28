@@ -5,10 +5,13 @@
 #ifndef SHOTCALLERENGINEWOW_CONSTANTS_H
 #define SHOTCALLERENGINEWOW_CONSTANTS_H
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <string_view>
+#include <tuple>
+#include <utility>
 
 namespace Constants {
 
@@ -177,13 +180,7 @@ inline constexpr std::array<std::string_view, 38> ignorable_events = {
 
 constexpr bool is_ignorable_event(std::string_view event)
 {
-    for (const auto& item : ignorable_events) {
-        if (event == item) {
-            return true;
-        }
-    }
-
-    return false;
+    return std::ranges::contains(ignorable_events, event);
 }
 
 inline constexpr std::array<
@@ -337,12 +334,7 @@ inline constexpr std::array<int, 5> battle_rez_ids = { 10609, 376999, 20707, 619
 
 constexpr bool is_battle_rez(int spell_id)
 {
-    for (const auto& id : battle_rez_ids) {
-        if (id == spell_id) {
-            return true;
-        }
-    }
-    return false;
+    return std::ranges::contains(battle_rez_ids, spell_id);
 }
 
 // How a callout is delivered; only Kick and Stun assign a party member.
@@ -451,32 +443,19 @@ inline constexpr std::array<EnemySpellProfile, 54> enemy_data = { {
 
 constexpr bool is_tracked_enemy(std::string_view enemy_id)
 {
-    for (const auto& entry : enemy_data) {
-        if (entry.enemy_id == enemy_id) {
-            return true;
-        }
-    }
-    return false;
+    return std::ranges::contains(enemy_data, enemy_id, &EnemySpellProfile::enemy_id);
 }
 
 constexpr bool is_interrupt(int spell_id)
 {
-    for (const auto& [class_name, spell_name, id, cd] : interrupt_data) {
-        if (id == spell_id) {
-            return true;
-        }
-    }
-    return false;
+    return std::ranges::any_of(
+        interrupt_data, [spell_id](const auto& ability) { return std::get<int>(ability) == spell_id; });
 }
 
 constexpr bool is_crowd_control(int spell_id)
 {
-    for (const auto& [class_name, spell_name, id, cd] : crowd_control_data) {
-        if (id == spell_id) {
-            return true;
-        }
-    }
-    return false;
+    return std::ranges::any_of(
+        crowd_control_data, [spell_id](const auto& ability) { return std::get<int>(ability) == spell_id; });
 }
 
 } // namespace Constants

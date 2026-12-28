@@ -11,7 +11,7 @@
 #include <string_view>
 
 struct CombatEvent {
-    std::chrono::system_clock::time_point time_stamp { };
+    std::chrono::system_clock::time_point time_stamp;
     std::string event_type;
     std::string name;
     std::string target_name;

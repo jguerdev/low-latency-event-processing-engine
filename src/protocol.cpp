@@ -11,7 +11,7 @@ namespace {
 // Escapes a string for use inside a JSON double-quoted value.
 std::string escape_json(std::string_view text)
 {
-    constexpr char hex_digits[] = "0123456789abcdef";
+    constexpr std::string_view hex_digits = "0123456789abcdef";
 
     std::string escaped;
     escaped.reserve(text.size());
@@ -42,8 +42,8 @@ std::string escape_json(std::string_view text)
             if (static_cast<unsigned char>(character) < 0x20) {
                 const auto value = static_cast<unsigned int>(static_cast<unsigned char>(character));
                 escaped += "\\u00";
-                escaped += hex_digits[(value >> 4) & 0x0F];
-                escaped += hex_digits[value & 0x0F];
+                escaped += hex_digits[(value >> 4U) & 0x0FU];
+                escaped += hex_digits[value & 0x0FU];
             } else {
                 escaped += character;
             }

@@ -37,8 +37,9 @@ std::string open_output_file(std::ofstream& file)
     namespace fs = std::filesystem;
     fs::create_directories("output");
 
-    std::time_t now = std::time(nullptr);
-    std::tm tm      = *std::localtime(&now);
+    const std::time_t now = std::time(nullptr);
+    std::tm tm { };
+    localtime_r(&now, &tm);
     std::ostringstream oss;
     oss << "output/" << std::put_time(&tm, "%Y-%m-%d_%H-%M-%S") << ".txt";
     std::string path = oss.str();

@@ -70,7 +70,7 @@ std::string_view field_at(const std::vector<std::string>& fields, std::size_t in
 // Returns an empty string for non-Creature GUIDs.
 std::string extract_npc_id(std::string_view guid)
 {
-    if (guid.rfind("Creature", 0) != 0) {
+    if (!guid.starts_with("Creature")) {
         return { };
     }
 
@@ -277,9 +277,7 @@ std::optional<CombatEvent> parse_line(std::string_view line)
     } else if (event.event_type == "CHALLENGE_MODE_START") {
         event.instance_id    = field_value(2);
         event.keystone_level = field_value(4);
-    } else if (event.event_type == "CHALLENGE_MODE_END") {
-        event.instance_id = field_value(1);
-    } else if (event.event_type == "ZONE_CHANGE") {
+    } else if (event.event_type == "CHALLENGE_MODE_END" || event.event_type == "ZONE_CHANGE") {
         event.instance_id = field_value(1);
     } else if (event.event_type == "COMBAT_LOG_VERSION") {
         event.advanced_logging = field_at(fields, 3) == "1";
