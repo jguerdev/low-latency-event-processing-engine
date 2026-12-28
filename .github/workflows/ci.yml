@@ -24,6 +24,11 @@ jobs:
           - name: sanitizers
             compiler: clang++-22
             sanitizers: "ON"
+          - name: thread-sanitizer
+            compiler: clang++-22
+            sanitizers: "OFF"
+            cxxflags: -fsanitize=thread -fno-omit-frame-pointer
+            build_type: Debug
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -56,10 +61,13 @@ jobs:
       - name: Configure
         env:
           CXX: ${{ matrix.compiler }}
+          CXXFLAGS: ${{ matrix.cxxflags }}
+          BUILD_TYPE: ${{ matrix.build_type }}
           SANITIZERS: ${{ matrix.sanitizers }}
         run: >-
           cmake -G Ninja -B build -S .
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DCMAKE_BUILD_TYPE="$BUILD_TYPE"
           -DSHOTCALLER_ENABLE_SANITIZERS="$SANITIZERS"
           -DSHOTCALLER_WARNINGS_AS_ERRORS=ON
       - name: Build
@@ -84,6 +92,32 @@ jobs:
         run: pipx run --spec actionlint-py==1.7.12.25 actionlint
       - name: Audit workflow security
         run: pipx run zizmor==1.33.1 .github/workflows
+
+  # Split because clang-tidy cannot use the compile cache and would be the slowest job.
+  clang-tidy:
+    name: clang-tidy (${{ matrix.directory }})
+    strategy:
+      fail-fast: false
+      matrix:
+        directory: [src, tests]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Analyze
+        env:
+          CXX: clang++-22
+          DIRECTORY: ${{ matrix.directory }}
+        run: |
+          cmake -G Ninja -B build -S .
+          pipx install clang-tidy==23.1.8
+          clang-tidy --version
+          printf '%s\0' "$DIRECTORY"/*.cpp |
+            xargs -0 -P "$(nproc)" -n 1 clang-tidy -p build --quiet
 
   python:
     runs-on: ubuntu-26.04

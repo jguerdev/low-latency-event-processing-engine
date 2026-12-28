@@ -5,6 +5,8 @@ project(ShotCallerWow LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+# The project has no modules; scanning adds build steps and breaks clang-tidy.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 option(SHOTCALLER_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(SHOTCALLER_ENABLE_SANITIZERS

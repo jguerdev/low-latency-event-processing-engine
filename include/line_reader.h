@@ -34,6 +34,6 @@ std::size_t replay_file(const std::string& filename, ShotCallEngine& engine);
 // switching to newer log files as they appear. When replay is true the initial
 // file is read from the beginning before tailing.
 void monitor_file(const std::string& directory, const std::string& initial_file,
-    ShotCallEngine& engine, std::stop_token stop_token, bool replay);
+    ShotCallEngine& engine, const std::stop_token& stop_token, bool replay);
 
 #endif // SHOTCALLERCPP_LINE_READER_H

@@ -1,0 +1,6 @@
+InheritParentConfig: true
+# Neither check understands GoogleTest's macros: the analyzer takes about 20 seconds per file, and
+# the optional check ignores ASSERT_TRUE(value.has_value()).
+Checks: >-
+  -clang-analyzer-*,
+  -bugprone-unchecked-optional-access

@@ -21,8 +21,11 @@ namespace {
 // snapshot is finalized.
 constexpr ch::milliseconds roster_snapshot_window { 500 };
 
-// WoW unit flags: 0x1 = MINE, 0x2 = PARTY, 0x400 = TYPE_PLAYER. A party member
-// has TYPE_PLAYER set and either MINE or PARTY affiliation.
+constexpr unsigned long affiliation_mine_flag  = 0x1;
+constexpr unsigned long affiliation_party_flag = 0x2;
+constexpr unsigned long type_player_flag       = 0x400;
+
+// True when the source is a player affiliated with the logging player or their party.
 bool is_cast_by_party_member(const CombatEvent& event)
 {
     unsigned long flag = 0;
@@ -31,8 +34,8 @@ bool is_cast_by_party_member(const CombatEvent& event)
     } catch (...) {
         return false;
     }
-    const bool is_player        = (flag & 0x400) != 0;
-    const bool is_party_or_mine = (flag & 0x3) != 0;
+    const bool is_player        = (flag & type_player_flag) != 0;
+    const bool is_party_or_mine = (flag & (affiliation_mine_flag | affiliation_party_flag)) != 0;
     return is_player && is_party_or_mine;
 }
 
@@ -50,12 +53,7 @@ bool is_hostile_action(std::string_view event_type)
         "RANGE_DAMAGE",
         "RANGE_MISSED",
     };
-    for (const auto& action : hostile_actions) {
-        if (action == event_type) {
-            return true;
-        }
-    }
-    return false;
+    return std::ranges::contains(hostile_actions, event_type);
 }
 
 // Finds the scheduled ability matching a call; stale generations do not match.
@@ -148,7 +146,7 @@ ShotCallEngine::ShotCallEngine(ch::milliseconds call_lead, ch::milliseconds late
 
 void ShotCallEngine::handle_event(const CombatEvent& event)
 {
-    std::lock_guard<std::mutex> lock { mtx_ };
+    const std::scoped_lock lock { mtx_ };
     learn_player_name(event.source_id, event.name);
     learn_player_name(event.target_id, event.target_name);
 
@@ -291,7 +289,7 @@ bool ShotCallEngine::in_active_run() const
 bool ShotCallEngine::player_in_current_run(const std::string& guid, const Player& player) const
 {
     if (roster_snapshot_known_) {
-        return run_roster_.count(guid) > 0;
+        return run_roster_.contains(guid);
     }
     return player.last_seen >= run_started_at_;
 }
@@ -555,13 +553,13 @@ void ShotCallEngine::set_shotcall_callback(MessageCallback callback)
 
 PartyStatus ShotCallEngine::party_status() const
 {
-    std::lock_guard<std::mutex> lock { mtx_ };
+    const std::scoped_lock lock { mtx_ };
     return party_status_locked();
 }
 
 bool ShotCallEngine::strict_party_violation() const
 {
-    std::lock_guard<std::mutex> lock { mtx_ };
+    const std::scoped_lock lock { mtx_ };
     return strict_party_violation_;
 }
 
@@ -682,7 +680,7 @@ std::size_t ShotCallEngine::dispatch_due(ch::time_point<ch::system_clock> now)
 {
     std::vector<EngineMessage> messages;
     {
-        std::lock_guard<std::mutex> lock { mtx_ };
+        const std::scoped_lock lock { mtx_ };
         messages = dispatch_due_locked(now);
     }
 
@@ -694,7 +692,7 @@ std::size_t ShotCallEngine::dispatch_due(ch::time_point<ch::system_clock> now)
     return messages.size();
 }
 
-void ShotCallEngine::process_shotcalls(std::stop_token stop_token)
+void ShotCallEngine::process_shotcalls(const std::stop_token& stop_token)
 {
     while (!stop_token.stop_requested()) {
         std::vector<EngineMessage> messages;

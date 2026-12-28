@@ -1109,13 +1109,44 @@ TEST(Engine, ProcessShotcalls_StopsPromptly)
 {
     ShotCallEngine engine;
     std::promise<void> finished;
-    std::jthread worker { [&engine, &finished](std::stop_token stop_token) {
+    std::jthread worker { [&engine, &finished](const std::stop_token& stop_token) {
         engine.process_shotcalls(stop_token);
         finished.set_value();
     } };
 
     worker.request_stop();
     EXPECT_EQ(finished.get_future().wait_for(ch::seconds { 2 }), std::future_status::ready);
+}
+
+TEST(Engine, ProcessShotcalls_DispatchesEventsFedFromAnotherThread)
+{
+    constexpr ch::milliseconds call_lead  = ch::milliseconds { 2500 };
+    constexpr ch::milliseconds late_grace = ch::minutes { 1 };
+    ShotCallEngine engine { call_lead, late_grace };
+    std::promise<std::string> first_callout;
+    auto received = first_callout.get_future();
+    engine.set_shotcall_callback([&, delivered = false](const EngineMessage& message) mutable {
+        if (!delivered) {
+            delivered = true;
+            first_callout.set_value(message.text);
+        }
+    });
+
+    const std::jthread scheduler { [&engine](const std::stop_token& stop_token) {
+        engine.process_shotcalls(stop_token);
+    } };
+
+    const auto now = ch::system_clock::now();
+    engine.handle_event(make_challenge_start(now));
+    for (int enemy = 0; enemy < 50; ++enemy) {
+        engine.handle_event(make_event("SPELL_CAST_SUCCESS",
+            "Creature-0-0-0-0-216293-" + std::to_string(enemy), "Mob", ENEMY_FLAG, "Player-1-AAA",
+            434793, "216293", now - ch::seconds { 3 }));
+        EXPECT_TRUE(engine.party_status().in_run);
+    }
+
+    ASSERT_EQ(received.wait_for(ch::seconds { 10 }), std::future_status::ready);
+    EXPECT_EQ(received.get(), "this one is going off — AoE Barrage soon");
 }
 
 // ==================== Prediction resync and text ====================

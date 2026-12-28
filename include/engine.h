@@ -33,7 +33,7 @@ struct EnemySpellProfile;
 struct AbilityState {
     int id;
     ch::seconds cooldown { };
-    ch::time_point<ch::system_clock> on_cooldown_until { };
+    ch::time_point<ch::system_clock> on_cooldown_until;
 
     AbilityState(int ability_id, ch::seconds cooldown_duration)
         : id { ability_id }
@@ -50,12 +50,12 @@ struct AbilityState {
 // Runtime scheduling state for one enemy ability; profile data stays immutable.
 struct EnemyAbilityRuntime {
     const Constants::EnemySpellProfile* profile = nullptr;
-    ch::time_point<ch::system_clock> next_due { };
+    ch::time_point<ch::system_clock> next_due;
     std::uint64_t generation = 0;
 };
 
 // How a scheduled call was derived from the enemy's timeline.
-enum class CallOrigin { Prediction,
+enum class CallOrigin : std::uint8_t { Prediction,
     Resync };
 
 // One predicted cast waiting for its announcement window.
@@ -107,7 +107,7 @@ struct Player {
     std::map<int, AbilityState> crowd_control;
     bool is_alive = true;
     // Timestamp of the most recent event carrying this player's GUID.
-    ch::time_point<ch::system_clock> last_seen { };
+    ch::time_point<ch::system_clock> last_seen;
 
     Player(std::string player_guid, std::string player_name, std::string player_class,
         std::map<int, AbilityState> interrupt_abilities,
@@ -139,7 +139,7 @@ struct Enemy {
 };
 
 // Whether a Mythic+ challenge is active; encounter state is tracked separately.
-enum class RunState { Idle,
+enum class RunState : std::uint8_t { Idle,
     ChallengeActive };
 
 // Snapshot of party identification state for status reporting.
@@ -170,7 +170,7 @@ public:
     std::size_t dispatch_due(ch::time_point<ch::system_clock> now);
     // Dispatches calls until stop is requested, waiting for the next due time
     // or a new schedule change.
-    void process_shotcalls(std::stop_token stop_token);
+    void process_shotcalls(const std::stop_token& stop_token);
     // Returns a snapshot of party identification state.
     PartyStatus party_status() const;
     // True when strict_party_size is on and a boundary reported fewer than
@@ -256,9 +256,9 @@ private:
     bool party_size_ok_           = true;
     bool roster_snapshot_known_   = false;
     bool roster_snapshot_pending_ = false;
-    ch::time_point<ch::system_clock> roster_snapshot_started_at_ { };
+    ch::time_point<ch::system_clock> roster_snapshot_started_at_;
     bool advanced_logging_ = false;
-    ch::time_point<ch::system_clock> run_started_at_ { };
+    ch::time_point<ch::system_clock> run_started_at_;
     int current_zone_id_ = 0;
 };
 

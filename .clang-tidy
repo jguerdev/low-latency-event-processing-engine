@@ -1,0 +1,19 @@
+Checks: >-
+  -*,
+  bugprone-*,
+  clang-analyzer-*,
+  concurrency-*,
+  modernize-*,
+  performance-*,
+  portability-*,
+  readability-container-contains,
+  readability-redundant-*,
+  readability-use-anyofallof,
+  -bugprone-easily-swappable-parameters,
+  -modernize-raw-string-literal,
+  -modernize-use-designated-initializers,
+  -modernize-use-trailing-return-type,
+  -performance-avoid-endl
+WarningsAsErrors: "*"
+# Matches this project's flat directories but not GoogleTest's nested headers.
+HeaderFilterRegex: '/(include|src|tests)/[^/]+\.h$'

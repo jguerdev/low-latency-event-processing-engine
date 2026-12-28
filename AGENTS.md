@@ -51,6 +51,14 @@ cmake -B build-san -S . -DSHOTCALLER_ENABLE_SANITIZERS=ON -DSHOTCALLER_WARNINGS_
 cmake --build build-san -j"$(nproc)"
 ctest --test-dir build-san --output-on-failure -j"$(nproc)"
 
+# ThreadSanitizer
+CXXFLAGS="-fsanitize=thread -fno-omit-frame-pointer" cmake -B build-tsan -S . -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-tsan -j"$(nproc)"
+ctest --test-dir build-tsan --output-on-failure -j"$(nproc)"
+
+# Static analysis (needs a configured build directory)
+printf '%s\0' src/*.cpp tests/*.cpp | xargs -0 -P "$(nproc)" -n 1 clang-tidy -p build --quiet
+
 # Formatting: fix touched files, then check
 clang-format -i <changed files>
 clang-format --dry-run --Werror <changed files>
@@ -70,8 +78,8 @@ CI is expected to run on Linux and cover:
 
 1. Configure + build with warnings as errors (GCC optimized build, Clang sanitizer build).
 2. `ctest --output-on-failure`.
-3. ASan + UBSan build and tests (Clang).
-4. `clang-format --dry-run --Werror` over `src/`, `include/`, and `tests/`.
+3. ASan + UBSan and TSan builds and tests (Clang).
+4. `clang-tidy` over `src/` and `tests/`, and `clang-format --dry-run --Werror` over `src/`, `include/`, and `tests/`.
 5. Python: install dev requirements and run `pytest`.
 6. `actionlint` and `zizmor .github/workflows` over the workflows. Pin actions to commit SHAs with
    the version in a trailing comment; tool versions are set in `.github/workflows/ci.yml`.
@@ -82,14 +90,9 @@ Rules:
   or formatting violations. Fix them or state precisely why they cannot be fixed.
 - Do not silence warnings, disable sanitizers, relax assertions, or skip tests to
   make CI pass.
-- Keep diagnostics from `clang-tidy` clean where it is configured; do not introduce
-  new findings.
-- For changes that touch threading, locking, or the scheduler (`process_shotcalls`,
-  `dispatch_due`, `mtx_`), additionally run a ThreadSanitizer build locally:
-  `cmake -B build-tsan -S . -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -g"
--DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"` then
-  `cmake --build build-tsan -j"$(nproc)" && ctest --test-dir build-tsan --output-on-failure`.
-  TSan and ASan are separate runs; never combine them.
+- Keep `clang-tidy` clean. Checks are set in `.clang-tidy`, with GoogleTest exceptions in
+  `tests/.clang-tidy`; justify any new exclusion or `NOLINT` in the PR.
+- TSan and ASan are separate builds; never combine them.
 - Keep the build reproducible: no new system packages or external services beyond
   what CI installs.
 
