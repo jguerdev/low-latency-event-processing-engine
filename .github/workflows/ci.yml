@@ -93,7 +93,13 @@ jobs:
       - name: Audit workflow security
         run: pipx run zizmor==1.33.1 .github/workflows
 
+  # Split because clang-tidy cannot use the compile cache and would be the slowest job.
   clang-tidy:
+    name: clang-tidy (${{ matrix.directory }})
+    strategy:
+      fail-fast: false
+      matrix:
+        directory: [src, tests]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -105,11 +111,12 @@ jobs:
       - name: Analyze
         env:
           CXX: clang++-22
+          DIRECTORY: ${{ matrix.directory }}
         run: |
           cmake -G Ninja -B build -S .
           pipx install clang-tidy==23.1.8
           clang-tidy --version
-          printf '%s\0' src/*.cpp tests/*.cpp |
+          printf '%s\0' "$DIRECTORY"/*.cpp |
             xargs -0 -P "$(nproc)" -n 1 clang-tidy -p build --quiet
 
   python:
