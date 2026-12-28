@@ -67,6 +67,8 @@ clang-format --dry-run --Werror <changed files>
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r discord_bot/requirements-dev.txt
 python -m pytest discord_bot/tests
+ruff check discord_bot && ruff format discord_bot
+pip-audit
 ```
 
 - Use separate build directories (`build-a/`, `build-b/`) for concurrent builds.
@@ -80,9 +82,12 @@ CI is expected to run on Linux and cover:
 2. `ctest --output-on-failure`.
 3. ASan + UBSan and TSan builds and tests (Clang).
 4. `clang-tidy` over `src/` and `tests/`, and `clang-format --dry-run --Werror` over `src/`, `include/`, and `tests/`.
-5. Python: install dev requirements and run `pytest`.
-6. `actionlint` and `zizmor .github/workflows` over the workflows. Pin actions to commit SHAs with
+5. Python: install dev requirements, then run `ruff` (including its security rules), `pytest`, and
+   `pip-audit`.
+6. `actionlint` and `zizmor .github` over the workflows. Pin actions to commit SHAs with
    the version in a trailing comment; tool versions are set in `.github/workflows/ci.yml`.
+
+CodeQL scans both languages weekly instead of on each PR, and Dependabot proposes updates.
 
 Rules:
 
