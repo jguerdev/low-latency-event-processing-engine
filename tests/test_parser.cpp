@@ -361,3 +361,19 @@ TEST(Parser, Timestamp_MalformedInput)
     EXPECT_FALSE(parse_timestamp("6/14/2025 25:03:38.808+0").has_value());
     EXPECT_FALSE(parse_timestamp("6/14/2025 18:60:38.808+0").has_value());
 }
+
+TEST(Parser, Timestamp_OutOfRangeFieldsAreRejected)
+{
+    for (const char* timestamp : {
+             "6/14/2025 18:03:38.808+99999999",
+             "6/14/9999 18:03:38.808+0",
+             "6/14/67561 18:03:38.808+0",
+             "6/14/0 18:03:38.808+0",
+             "262/14/2025 18:03:38.808+0",
+             "6/270/2025 18:03:38.808+0",
+             "6/14/2025 -5:03:38.808+0",
+             "6/14/2025 18:03:38.-5+0",
+         }) {
+        EXPECT_FALSE(parse_timestamp(timestamp).has_value()) << timestamp;
+    }
+}

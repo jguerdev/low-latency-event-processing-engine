@@ -80,7 +80,8 @@ CI is expected to run on Linux and cover:
 
 1. Configure + build with warnings as errors (GCC optimized build, Clang sanitizer build).
 2. `ctest --output-on-failure`.
-3. ASan + UBSan and TSan builds and tests (Clang).
+3. ASan + UBSan and TSan builds and tests, and a 10-second run of `tests/fuzz_parser.cpp` (Clang).
+   Turn any input the fuzzer finds into a regression test.
 4. `clang-tidy` over `src/` and `tests/`, and `clang-format --dry-run --Werror` over `src/`, `include/`, and `tests/`.
 5. Python: install dev requirements, then run `ruff` (including its security rules), `pytest`, and
    `pip-audit`.

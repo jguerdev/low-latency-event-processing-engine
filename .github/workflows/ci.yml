@@ -74,6 +74,16 @@ jobs:
         run: cmake --build build && ccache --show-stats
       - name: Test
         run: ctest --test-dir build --output-on-failure -j"$(nproc)"
+      - name: Fuzz the parser
+        if: matrix.name == 'sanitizers'
+        run: |
+          mkdir corpus seeds
+          split -l 1 -a 3 sample_logs/combat_log_sample.txt seeds/
+          "$CXX" -std=c++23 -O1 -g -fsanitize=fuzzer,address,undefined \
+            -fno-sanitize-recover=all -Iinclude tests/fuzz_parser.cpp src/parser.cpp -o fuzz_parser
+          ./fuzz_parser -max_total_time=10 corpus seeds
+        env:
+          CXX: ${{ matrix.compiler }}
 
   lint:
     runs-on: ubuntu-26.04
