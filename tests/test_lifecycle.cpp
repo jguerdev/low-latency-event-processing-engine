@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -17,8 +19,11 @@ class TempDirectory {
 public:
     TempDirectory()
     {
-        path_ = fs::temp_directory_path() / ("shotcaller_test_" + std::to_string(counter_++));
-        fs::create_directories(path_);
+        std::string path_template = (fs::temp_directory_path() / "shotcaller_test_XXXXXX").string();
+        if (mkdtemp(path_template.data()) == nullptr) {
+            throw std::system_error(errno, std::generic_category(), "mkdtemp");
+        }
+        path_ = path_template;
     }
 
     ~TempDirectory()
@@ -30,11 +35,8 @@ public:
     const fs::path& path() const { return path_; }
 
 private:
-    static int counter_;
     fs::path path_;
 };
-
-int TempDirectory::counter_ = 0;
 
 void write_file(const fs::path& path, const std::string& contents)
 {

@@ -43,12 +43,12 @@ cmake -B build -S . -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build build -j"$(nproc)"
 
 # Tests
-ctest --test-dir build --output-on-failure
+ctest --test-dir build --output-on-failure -j"$(nproc)"
 
 # ASan + UBSan, warnings as errors
 cmake -B build-san -S . -DSHOTCALLER_ENABLE_SANITIZERS=ON -DSHOTCALLER_WARNINGS_AS_ERRORS=ON
 cmake --build build-san -j"$(nproc)"
-ctest --test-dir build-san --output-on-failure
+ctest --test-dir build-san --output-on-failure -j"$(nproc)"
 
 # Formatting: fix touched files, then check
 clang-format -i <changed files>
@@ -72,6 +72,8 @@ CI is expected to run on Linux and cover:
 3. ASan + UBSan build and tests.
 4. `clang-format --dry-run --Werror` over `src/`, `include/`, and `tests/`.
 5. Python: install dev requirements and run `pytest`.
+6. `actionlint` and `zizmor .github/workflows` over the workflows. Pin actions to commit SHAs with
+   the version in a trailing comment; tool versions are set in `.github/workflows/ci.yml`.
 
 Rules:
 
