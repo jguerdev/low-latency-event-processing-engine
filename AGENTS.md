@@ -51,6 +51,9 @@ cmake -B build-san -S . -DSHOTCALLER_ENABLE_SANITIZERS=ON -DSHOTCALLER_WARNINGS_
 cmake --build build-san -j"$(nproc)"
 ctest --test-dir build-san --output-on-failure -j"$(nproc)"
 
+# Performance: run before and after any change to the parser or engine, and report both
+cmake --build build --target ShotCallerBenchmark && ./build/ShotCallerBenchmark
+
 # ThreadSanitizer
 CXXFLAGS="-fsanitize=thread -fno-omit-frame-pointer" cmake -B build-tsan -S . -DCMAKE_BUILD_TYPE=Debug
 cmake --build build-tsan -j"$(nproc)"

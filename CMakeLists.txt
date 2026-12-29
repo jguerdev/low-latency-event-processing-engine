@@ -80,5 +80,8 @@ add_executable(ShotCallerTests
 )
 target_link_libraries(ShotCallerTests PRIVATE ShotCallerIo GTest::gtest_main shotcaller_warnings)
 
+add_executable(ShotCallerBenchmark EXCLUDE_FROM_ALL tests/benchmark.cpp)
+target_link_libraries(ShotCallerBenchmark PRIVATE ShotCallerLib shotcaller_warnings)
+
 include(GoogleTest)
 gtest_discover_tests(ShotCallerTests)
