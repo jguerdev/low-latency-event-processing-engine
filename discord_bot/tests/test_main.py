@@ -1,12 +1,13 @@
 import asyncio
 import gc
+import io
+import wave
 import weakref
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock, create_autospec
 
-import httpx
 import pytest
 from discord import voice_client
-from elevenlabs.client import ElevenLabs
+from piper_tts import PiperVoice
 
 import main
 
@@ -29,18 +30,33 @@ def test_status_task_survives_garbage_collection(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_generate_audio_requests_the_current_voice(monkeypatch):
-    requested_paths = []
+def test_generate_audio_returns_the_synthesized_wav(monkeypatch):
+    def synthesize_silence(text, wav_file):
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(22050)
+        wav_file.writeframes(bytes(200))
 
-    def respond(request):
-        requested_paths.append(request.url.path)
-        return httpx.Response(200, content=b"mp3 data")
+    voice = create_autospec(PiperVoice, instance=True)
+    voice.synthesize_wav.side_effect = synthesize_silence
+    monkeypatch.setattr(main, "load_voice", lambda name: voice)
 
-    http_client = httpx.Client(transport=httpx.MockTransport(respond))
-    monkeypatch.setattr(main, "client", ElevenLabs(api_key="test", httpx_client=http_client))
+    with wave.open(io.BytesIO(main.generate_audio("kick DoT soon"))) as audio:
+        assert audio.getnframes() == 100
 
-    assert main.generate_audio("kick DoT soon") == b"mp3 data"
-    assert main.VOICES[main.current_voice] in requested_paths[0]
+
+def test_voice_command_lists_and_selects_installed_voices(monkeypatch, tmp_path):
+    (tmp_path / "en_GB-alan-medium.onnx").touch()
+    monkeypatch.setattr(main, "VOICES_DIRECTORY", tmp_path)
+    monkeypatch.setattr(main, "current_voice", "en_US-ljspeech-medium")
+    ctx = AsyncMock()
+
+    asyncio.run(main.voice.callback(ctx))
+    assert "en_GB-alan-medium" in ctx.send.call_args.args[0]
+    asyncio.run(main.voice.callback(ctx, "../secret"))
+    assert main.current_voice == "en_US-ljspeech-medium"
+    asyncio.run(main.voice.callback(ctx, "en_GB-alan-medium"))
+    assert main.current_voice == "en_GB-alan-medium"
 
 
 def test_playback_continues_after_a_failed_callout(monkeypatch):

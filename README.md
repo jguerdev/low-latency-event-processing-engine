@@ -2,12 +2,12 @@
 
 Real-time WoW Mythic+ shotcaller. It parses the combat log, predicts enemy casts, assigns an
 available interrupter or crowd controller to each dangerous ability, and speaks the callout in
-Discord voice chat through ElevenLabs TTS.
+Discord voice chat through Piper, a free text-to-speech engine that runs locally.
 
 ## Architecture
 
 ```
-WoWCombatLog.txt → C++ engine → newline-framed JSON over TCP 9999 → Discord bot → ElevenLabs → voice
+WoWCombatLog.txt → C++ engine → newline-framed JSON over TCP 9999 → Discord bot → Piper → voice
 ```
 
 - **C++ engine** — tail-follows the newest combat log, reacts to run boundaries, identifies players
@@ -47,7 +47,7 @@ python -m pytest discord_bot/tests
 # C++ engine (pass your WoW logs directory)
 ./build/ShotCallerWow [--replay] [--strict-party-size] /path/to/WoW/Logs
 
-# Discord bot (requires ELEVENLABS_API_KEY and DISCORD_BOT_TOKEN)
+# Discord bot (requires DISCORD_BOT_TOKEN; downloads a 60 MB voice on first run)
 pip install -r discord_bot/requirements.txt
 python discord_bot/main.py
 ```
@@ -134,7 +134,6 @@ deadline and routes status messages to the channel.
 | Variable                     | Default     | Purpose                                                          |
 | ---------------------------- | ----------- | ---------------------------------------------------------------- |
 | `DISCORD_BOT_TOKEN`          | required    | Discord bot token                                                 |
-| `ELEVENLABS_API_KEY`         | required    | ElevenLabs API key                                                |
 | `SHOTCALL_HOST`              | `127.0.0.1` | Engine host                                                       |
 | `SHOTCALL_PORT`              | `9999`      | Engine port                                                       |
 | `SHOTCALL_STALE_GRACE_MS`    | `2000`      | Drop shotcalls later than this after their predicted cast          |
@@ -148,8 +147,15 @@ deadline and routes status messages to the channel.
 | `!join`         | Join your voice channel                       |
 | `!leave`        | Leave voice channel                           |
 | `!say <text>`   | Speak text via TTS                            |
-| `!voice [name]` | Change TTS voice or list available voices     |
+| `!voice [name]` | Change TTS voice or list installed voices     |
 | `!identify`     | List class-identifying spells for the party   |
+
+To add a voice, pick one from the [Piper samples](https://rhasspy.github.io/piper-samples/), then
+download it and select it with `!voice <name>`. Each voice has its own license.
+
+```bash
+python -m piper_tts.download_voices --download-dir discord_bot/voices en_US-lessac-medium
+```
 
 ## How to update enemy data
 

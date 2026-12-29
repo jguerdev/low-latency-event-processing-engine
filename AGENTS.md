@@ -8,7 +8,7 @@ this file owns what applies everywhere.
 ## Project overview
 
 - Pipeline: WoW combat log → C++23 engine (parse, identify, predict, assign) →
-  newline-framed JSON over TCP 9999 → Python Discord bot → ElevenLabs TTS → voice.
+  newline-framed JSON over TCP 9999 → Python Discord bot → Piper TTS → voice.
 - C++ lives in `include/` (headers, static game data), `src/` (parser, engine,
   line reader/writer, socket sender), and `tests/` (GoogleTest). The testable
   core is the `ShotCallerLib` target; keep it free of file, socket, and thread I/O.
@@ -30,7 +30,7 @@ this file owns what applies everywhere.
    actually verified, and what remains unverified.
 
 The C++ engine and every C++ test must build and run without the Discord bot,
-ElevenLabs credentials, or network access. Keep them offline and deterministic.
+a Piper voice, or network access. Keep them offline and deterministic.
 Continue independent work when credentials or a teammate's component are missing;
 resolve routine implementation choices without repeatedly asking for confirmation.
 
@@ -164,7 +164,6 @@ Rules:
 - Protocol changes are cross-component: update the C++ sender, `discord_bot/protocol.py`,
   and both test suites in the same change.
 - Pin dependencies in `discord_bot/requirements*.txt`; no floating versions.
-- Manage temporary audio files with `tempfile` and delete them in `finally`.
 
 ### Tests
 
@@ -173,15 +172,15 @@ Rules:
 - Prefer literal lines captured from real combat logs (inline literals or
   `sample_logs/combat_log_sample.txt`). If a synthetic line is unavoidable, the test
   name or comment must say why.
-- Python tests use `pytest` and must run without Discord or ElevenLabs credentials.
+- Python tests use `pytest` and must run without Discord credentials or a Piper voice.
 - A bug fix starts with a regression test that reproduces the bug before the fix.
 
 ## Repository boundaries and handoff
 
-- Never commit or push secrets: `ELEVENLABS_API_KEY`, `DISCORD_BOT_TOKEN`, `.env`
+- Never commit or push secrets: `DISCORD_BOT_TOKEN`, `.env`
   files, tokens, or captured credentials. The bot reads them from the environment.
 - Never commit generated artifacts: `build*/`, generated `compile_commands.json`,
-  `__pycache__/`, `.venv/`, `_deps/`, `output/*.txt`, or `tts_*.mp3`.
+  `__pycache__/`, `.venv/`, `_deps/`, `output/*.txt`.
 - `sample_logs/combat_log_large.txt` is huge. Do not add large logs to git; use the
   small sample/trimmed fixtures and literal test lines.
 - Preserve user and teammate changes. Do not switch a shared checkout's branch while
