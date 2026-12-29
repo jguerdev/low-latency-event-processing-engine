@@ -472,7 +472,8 @@ std::optional<Assignment> ShotCallEngine::find_available(
         }
 
         for (const auto& [spell_id, state] : player.*abilities) {
-            if (state.on_cooldown_until > call_time) {
+            if (state.on_cooldown_until > call_time
+                || !Constants::can_use(*state.ability, player.spec_id)) {
                 continue;
             }
             if (!best || state.on_cooldown_until < best_ready) {

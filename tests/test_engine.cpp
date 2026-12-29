@@ -1366,6 +1366,43 @@ TEST(Engine, SkullBashCooldownDoesNotBlockSolarBeam)
     EXPECT_EQ(dispatched.assignment->spell_name, "Solar Beam");
 }
 
+// Returns the interrupt assigned to a hunter who has just cast one, or an empty string.
+std::string interrupt_assigned_after_cast(int spec_id, int cast_spell_id)
+{
+    ShotCallEngine engine;
+    const auto now = ch::system_clock::now();
+    engine.handle_event(make_challenge_start(now));
+    engine.handle_event(make_combatant_info("Player-1-HUN", spec_id, now));
+    engine.handle_event(make_event("SPELL_CAST_SUCCESS", "Player-1-HUN", "Hunter", PLAYER_FLAG,
+        "Creature-0-0-0-0-999-0", cast_spell_id, "", now));
+    engine.handle_event(make_event("SPELL_CAST_SUCCESS", "Creature-0-0-0-0-216293-ABC", "Mob",
+        ENEMY_FLAG, "Player-1-HUN", 434793, "216293", now));
+
+    std::string assigned;
+    engine.set_shotcall_callback([&](const EngineMessage& message) {
+        assigned = message.assignment ? message.assignment->spell_name : "";
+    });
+    engine.dispatch_due(now + ch::milliseconds { 1500 });
+    return assigned;
+}
+
+TEST(Engine, HunterIsAssignedTheInterruptOfTheirSpec)
+{
+    constexpr int feign_death = 5384;
+    EXPECT_EQ(interrupt_assigned_after_cast(253, feign_death), "Counter Shot");
+    EXPECT_EQ(interrupt_assigned_after_cast(254, feign_death), "Counter Shot");
+    EXPECT_EQ(interrupt_assigned_after_cast(255, feign_death), "Muzzle");
+}
+
+TEST(Engine, HunterInterruptOnCooldownIsNotAssigned)
+{
+    constexpr int counter_shot = 147362;
+    constexpr int muzzle       = 187707;
+    EXPECT_EQ(interrupt_assigned_after_cast(253, counter_shot), "");
+    EXPECT_EQ(interrupt_assigned_after_cast(254, counter_shot), "");
+    EXPECT_EQ(interrupt_assigned_after_cast(255, muzzle), "");
+}
+
 TEST(Engine, ReservationPreventsImmediateReassignment)
 {
     ShotCallEngine engine;

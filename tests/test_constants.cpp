@@ -221,7 +221,9 @@ TEST(Constants, Interrupts_NamesAndCooldowns)
     using namespace std::chrono_literals;
     expect_ability(Constants::interrupts, 6552, "Pummel", 15s);
     expect_ability(Constants::interrupts, 57994, "Wind Shear", 12s);
-    expect_ability(Constants::interrupts, 2139, "Counterspell", 24s);
+    expect_ability(Constants::interrupts, 2139, "Counterspell", 25s);
+    expect_ability(Constants::interrupts, 15487, "Silence", 30s);
+    expect_ability(Constants::interrupts, 147362, "Counter Shot", 24s);
     expect_ability(Constants::interrupts, 106839, "Skull Bash", 15s);
     expect_ability(Constants::interrupts, 78675, "Solar Beam", 60s);
 }
@@ -233,11 +235,23 @@ TEST(Constants, CrowdControls_UseTheIdOfTheCast)
     expect_ability(Constants::crowd_controls, 207167, "Blinding Sleet", 60s);
     expect_ability(Constants::crowd_controls, 108199, "Gorefiend's Grasp", 90s);
     expect_ability(Constants::crowd_controls, 202137, "Sigil of Silence", 90s);
-    expect_ability(Constants::crowd_controls, 202138, "Sigil of Chains", 90s);
+    expect_ability(Constants::crowd_controls, 202138, "Sigil of Chains", 60s);
     expect_ability(Constants::crowd_controls, 358385, "Landslide", 90s);
     expect_ability(Constants::crowd_controls, 357210, "Deep Breath", 120s);
-    expect_ability(Constants::crowd_controls, 368970, "Tail Swipe", 90s);
+    expect_ability(Constants::crowd_controls, 368970, "Tail Swipe", 180s);
     expect_ability(Constants::crowd_controls, 115750, "Blinding Light", 90s);
+}
+
+TEST(Constants, CrowdControls_CurrentCooldowns)
+{
+    using namespace std::chrono_literals;
+    expect_ability(Constants::crowd_controls, 179057, "Chaos Nova", 45s);
+    expect_ability(Constants::crowd_controls, 207684, "Sigil of Misery", 120s);
+    expect_ability(Constants::crowd_controls, 116844, "Ring of Peace", 45s);
+    expect_ability(Constants::crowd_controls, 8122, "Psychic Scream", 40s);
+    expect_ability(Constants::crowd_controls, 51490, "Thunderstorm", 30s);
+    expect_ability(Constants::crowd_controls, 197214, "Sundering", 30s);
+    expect_ability(Constants::crowd_controls, 5484, "Howl of Terror", 40s);
 }
 
 TEST(Constants, InterruptsAndCrowdControlsShareNoSpell)

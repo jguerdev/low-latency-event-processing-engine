@@ -186,7 +186,8 @@ ctest --test-dir build -R Constants.EnemyData --output-on-failure
 
 - No party-join/leave, ready-check, or pull-timer events exist in the combat log; the roster is
   refreshed from `COMBATANT_INFO`, and a mid-key change is only visible at the next snapshot.
-- Spec IDs are known, but talents are not parsed, so ability availability stays class-level.
+- Talents are not parsed, so ability availability stays class-level, except that a Hunter's
+  interrupt depends on their spec.
 - Mob crowd-control immunity is not modeled; tracked mobs are assumed controllable.
 - Dispel, tank-hit, movement, and awareness calls are announcements only, without assignees.
 - Encounter phases are not modeled; resync corrects drift but not scripted phase changes.

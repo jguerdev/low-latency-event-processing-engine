@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string_view>
 
 namespace Constants {
@@ -25,11 +26,14 @@ struct Spec {
     std::string_view name;
 };
 
+inline constexpr std::span<const int> any_spec;
+
 struct PlayerAbility {
     int id;
     std::string_view class_name;
     std::string_view name;
     std::chrono::seconds cooldown;
+    std::span<const int> required_specs = any_spec;
 };
 
 struct BattleRez {
@@ -129,17 +133,21 @@ inline constexpr auto specs = std::to_array<Spec>({
     { 73, "Warrior", "Protection Warrior" },
 });
 
+inline constexpr std::array ranged_hunter_specs   = { 253, 254 };
+inline constexpr std::array survival_hunter_specs = { 255 };
+
 inline constexpr auto interrupts = std::to_array<PlayerAbility>({
     { 47528, "Death Knight", "Mind Freeze", 15s },
     { 183752, "Demon Hunter", "Disrupt", 15s },
     { 106839, "Druid", "Skull Bash", 15s },
     { 78675, "Druid", "Solar Beam", 60s },
     { 351338, "Evoker", "Quell", 20s },
-    { 187707, "Hunter", "Muzzle", 15s },
-    { 2139, "Mage", "Counterspell", 24s },
+    { 187707, "Hunter", "Muzzle", 15s, survival_hunter_specs },
+    { 147362, "Hunter", "Counter Shot", 24s, ranged_hunter_specs },
+    { 2139, "Mage", "Counterspell", 25s },
     { 116705, "Monk", "Spear Hand Strike", 15s },
     { 96231, "Paladin", "Rebuke", 15s },
-    { 15487, "Priest", "Silence", 45s },
+    { 15487, "Priest", "Silence", 30s },
     { 1766, "Rogue", "Kick", 15s },
     { 57994, "Shaman", "Wind Shear", 12s },
     { 19647, "Warlock", "Spell Lock", 24s },
@@ -149,30 +157,30 @@ inline constexpr auto interrupts = std::to_array<PlayerAbility>({
 inline constexpr auto crowd_controls = std::to_array<PlayerAbility>({
     { 207167, "Death Knight", "Blinding Sleet", 60s },
     { 108199, "Death Knight", "Gorefiend's Grasp", 90s },
-    { 179057, "Demon Hunter", "Chaos Nova", 60s },
+    { 179057, "Demon Hunter", "Chaos Nova", 45s },
     { 202137, "Demon Hunter", "Sigil of Silence", 90s },
-    { 207684, "Demon Hunter", "Sigil of Misery", 90s },
-    { 202138, "Demon Hunter", "Sigil of Chains", 90s },
+    { 207684, "Demon Hunter", "Sigil of Misery", 120s },
+    { 202138, "Demon Hunter", "Sigil of Chains", 60s },
     { 102359, "Druid", "Mass Entanglement", 30s },
     { 102793, "Druid", "Ursol's Vortex", 60s },
     { 132469, "Druid", "Typhoon", 30s },
     { 358385, "Evoker", "Landslide", 90s },
     { 357210, "Evoker", "Deep Breath", 120s },
-    { 368970, "Evoker", "Tail Swipe", 90s },
+    { 368970, "Evoker", "Tail Swipe", 180s },
     { 109248, "Hunter", "Binding Shot", 45s },
     { 122, "Mage", "Frost Nova", 30s },
     { 31661, "Mage", "Dragon's Breath", 45s },
     { 113724, "Mage", "Ring of Frost", 45s },
     { 157981, "Mage", "Blast Wave", 30s },
     { 119381, "Monk", "Leg Sweep", 60s },
-    { 116844, "Monk", "Ring of Peace", 60s },
+    { 116844, "Monk", "Ring of Peace", 45s },
     { 115750, "Paladin", "Blinding Light", 90s },
-    { 8122, "Priest", "Psychic Scream", 60s },
+    { 8122, "Priest", "Psychic Scream", 40s },
     { 192058, "Shaman", "Capacitor Totem", 60s },
     { 51485, "Shaman", "Earthgrab Totem", 30s },
-    { 51490, "Shaman", "Thunderstorm", 45s },
-    { 197214, "Shaman", "Sundering", 40s },
-    { 5484, "Warlock", "Howl of Terror", 45s },
+    { 51490, "Shaman", "Thunderstorm", 30s },
+    { 197214, "Shaman", "Sundering", 30s },
+    { 5484, "Warlock", "Howl of Terror", 40s },
     { 30283, "Warlock", "Shadowfury", 60s },
     { 5246, "Warrior", "Intimidating Shout", 90s },
     { 46968, "Warrior", "Shockwave", 40s },
@@ -263,6 +271,13 @@ constexpr std::string_view get_class_from_spell(int spell_id)
         return crowd_control->class_name;
     }
     return "";
+}
+
+// True when a player's spec can use an ability; a spec ID of 0 means unknown and allows any.
+constexpr bool can_use(const PlayerAbility& ability, int spec_id)
+{
+    return spec_id == 0 || ability.required_specs.empty()
+        || std::ranges::contains(ability.required_specs, spec_id);
 }
 
 constexpr bool is_battle_rez(int spell_id)
