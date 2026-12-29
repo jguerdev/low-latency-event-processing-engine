@@ -59,11 +59,11 @@ client = ElevenLabs(api_key=ELEVENLABS_API_KEY)
 
 # Popular voice IDs
 VOICES = {
-    "rachel": "EXAVITQu4vr4xnSDxMaL",
+    "rachel": "21m00Tcm4TlvDq8ikWAM",
     "domi": "AZnzlk1XvdvUeBnXmlld",
-    "bella": "MF3mGyEYCl7XYWbV9V6O",
+    "bella": "hpp4J3VqNfWAUOO0d1Us",
     "antoni": "ErXwobaYiN019PkySvjV",
-    "adam": "21m00Tcm4TlvDq8ikWAM",
+    "adam": "pNInz6obpgDQGcFmaJgB",
     "sam": "yoZ06aMxZJJ28mfd3POQ",
     "josh": "TxGEqnHWrfWFTfGW9XjX",
     "arnold": "VR6AewLTigWG4xSOukaG",
@@ -80,10 +80,10 @@ started = False
 
 def generate_audio(text: str) -> bytes:
     """Generates MP3 audio for text; runs in a worker thread."""
-    audio = client.generate(
+    audio = client.text_to_speech.convert(
+        VOICES[current_voice],
         text=text,
-        voice=VOICES[current_voice],
-        model="eleven_turbo_v2",  # Faster model for real-time
+        model_id="eleven_flash_v2",
         voice_settings=VoiceSettings(
             stability=0.5, similarity_boost=0.75, style=0.0, use_speaker_boost=True
         ),
@@ -131,8 +131,8 @@ async def playback_consumer() -> None:
         message = await tts_queue.get()
         try:
             await play_tts(message["text"])
-        finally:
-            tts_queue.task_done()
+        except Exception as error:
+            print(f"Error: could not speak a callout: {error!r}", file=sys.stderr)
 
 
 def resolve_status_channel() -> discord.abc.Messageable | None:
