@@ -133,21 +133,27 @@ inline constexpr auto specs = std::to_array<Spec>({
     { 73, "Warrior", "Protection Warrior" },
 });
 
-inline constexpr std::array ranged_hunter_specs   = { 253, 254 };
-inline constexpr std::array survival_hunter_specs = { 255 };
+inline constexpr std::array balance_druid          = { 102 };
+inline constexpr std::array other_druids           = { 103, 104, 105 };
+inline constexpr std::array ranged_hunters         = { 253, 254 };
+inline constexpr std::array survival_hunter        = { 255 };
+inline constexpr std::array shadow_priest          = { 258 };
+inline constexpr std::array blood_death_knight     = { 250 };
+inline constexpr std::array vengeance_demon_hunter = { 581 };
+inline constexpr std::array enhancement_shaman     = { 263 };
 
 inline constexpr auto interrupts = std::to_array<PlayerAbility>({
     { 47528, "Death Knight", "Mind Freeze", 15s },
     { 183752, "Demon Hunter", "Disrupt", 15s },
-    { 106839, "Druid", "Skull Bash", 15s },
-    { 78675, "Druid", "Solar Beam", 60s },
+    { 106839, "Druid", "Skull Bash", 15s, other_druids },
+    { 78675, "Druid", "Solar Beam", 60s, balance_druid },
     { 351338, "Evoker", "Quell", 20s },
-    { 187707, "Hunter", "Muzzle", 15s, survival_hunter_specs },
-    { 147362, "Hunter", "Counter Shot", 24s, ranged_hunter_specs },
-    { 2139, "Mage", "Counterspell", 25s },
+    { 187707, "Hunter", "Muzzle", 15s, survival_hunter },
+    { 147362, "Hunter", "Counter Shot", 24s, ranged_hunters },
+    { 2139, "Mage", "Counterspell", 24s },
     { 116705, "Monk", "Spear Hand Strike", 15s },
     { 96231, "Paladin", "Rebuke", 15s },
-    { 15487, "Priest", "Silence", 30s },
+    { 15487, "Priest", "Silence", 45s, shadow_priest },
     { 1766, "Rogue", "Kick", 15s },
     { 57994, "Shaman", "Wind Shear", 12s },
     { 19647, "Warlock", "Spell Lock", 24s },
@@ -156,11 +162,11 @@ inline constexpr auto interrupts = std::to_array<PlayerAbility>({
 
 inline constexpr auto crowd_controls = std::to_array<PlayerAbility>({
     { 207167, "Death Knight", "Blinding Sleet", 60s },
-    { 108199, "Death Knight", "Gorefiend's Grasp", 90s },
+    { 108199, "Death Knight", "Gorefiend's Grasp", 90s, blood_death_knight },
     { 179057, "Demon Hunter", "Chaos Nova", 45s },
-    { 202137, "Demon Hunter", "Sigil of Silence", 90s },
+    { 202137, "Demon Hunter", "Sigil of Silence", 90s, vengeance_demon_hunter },
     { 207684, "Demon Hunter", "Sigil of Misery", 120s },
-    { 202138, "Demon Hunter", "Sigil of Chains", 60s },
+    { 202138, "Demon Hunter", "Sigil of Chains", 60s, vengeance_demon_hunter },
     { 102359, "Druid", "Mass Entanglement", 30s },
     { 102793, "Druid", "Ursol's Vortex", 60s },
     { 132469, "Druid", "Typhoon", 30s },
@@ -175,11 +181,11 @@ inline constexpr auto crowd_controls = std::to_array<PlayerAbility>({
     { 119381, "Monk", "Leg Sweep", 60s },
     { 116844, "Monk", "Ring of Peace", 45s },
     { 115750, "Paladin", "Blinding Light", 90s },
-    { 8122, "Priest", "Psychic Scream", 40s },
+    { 8122, "Priest", "Psychic Scream", 45s },
     { 192058, "Shaman", "Capacitor Totem", 60s },
     { 51485, "Shaman", "Earthgrab Totem", 30s },
     { 51490, "Shaman", "Thunderstorm", 30s },
-    { 197214, "Shaman", "Sundering", 30s },
+    { 197214, "Shaman", "Sundering", 40s, enhancement_shaman },
     { 5484, "Warlock", "Howl of Terror", 40s },
     { 30283, "Warlock", "Shadowfury", 60s },
     { 5246, "Warrior", "Intimidating Shout", 90s },

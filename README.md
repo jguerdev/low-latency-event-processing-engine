@@ -186,8 +186,11 @@ ctest --test-dir build -R Constants.EnemyData --output-on-failure
 
 - No party-join/leave, ready-check, or pull-timer events exist in the combat log; the roster is
   refreshed from `COMBATANT_INFO`, and a mid-key change is only visible at the next snapshot.
-- Talents are not parsed, so ability availability stays class-level, except that a Hunter's
-  interrupt depends on their spec.
+- Abilities are limited to the specs that have them, but talents are not parsed, so a player may be
+  assigned an ability they haven't taken. Without advanced combat logging the spec is unknown, and
+  any ability of the class can be assigned.
+- Player spell IDs, cooldowns, and specs match patch 11.2.7 (The War Within). Quell and
+  Gorefiend's Grasp use the shorter cooldowns their talents give.
 - Mob crowd-control immunity is not modeled; tracked mobs are assumed controllable.
 - Dispel, tank-hit, movement, and awareness calls are announcements only, without assignees.
 - Encounter phases are not modeled; resync corrects drift but not scripted phase changes.
