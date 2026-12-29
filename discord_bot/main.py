@@ -1,8 +1,7 @@
 """Discord bot that receives engine messages over TCP and plays shotcalls as
-TTS audio in a voice channel using ElevenLabs.
+TTS audio in a voice channel using Piper.
 
-Required environment variables:
-    ELEVENLABS_API_KEY
+Required environment variable:
     DISCORD_BOT_TOKEN
 
 Optional environment variables:
@@ -19,15 +18,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
+import io
 import os
 import sys
-import tempfile
+import wave
 from collections.abc import Coroutine
+from pathlib import Path
 
 import discord
 from discord.ext import commands
-from elevenlabs import VoiceSettings
-from elevenlabs.client import ElevenLabs
+from piper_tts import PiperVoice
+from piper_tts.download_voices import download_voice
 
 import protocol
 
@@ -49,7 +51,6 @@ def int_env(name: str, default: int) -> int:
 
 
 DISCORD_BOT_TOKEN = require_env("DISCORD_BOT_TOKEN")
-ELEVENLABS_API_KEY = require_env("ELEVENLABS_API_KEY")
 HOST = os.environ.get("SHOTCALL_HOST", "127.0.0.1")
 PORT = int_env("SHOTCALL_PORT", 9999)
 STALE_GRACE_MS = int_env("SHOTCALL_STALE_GRACE_MS", protocol.DEFAULT_GRACE_MS)
@@ -60,39 +61,33 @@ intents = discord.Intents.default()
 intents.message_content = True
 intents.voice_states = True
 bot = commands.Bot(command_prefix="!", intents=intents)
-client = ElevenLabs(api_key=ELEVENLABS_API_KEY)
 
-# Popular voice IDs
-VOICES = {
-    "rachel": "21m00Tcm4TlvDq8ikWAM",
-    "domi": "AZnzlk1XvdvUeBnXmlld",
-    "bella": "hpp4J3VqNfWAUOO0d1Us",
-    "antoni": "ErXwobaYiN019PkySvjV",
-    "adam": "pNInz6obpgDQGcFmaJgB",
-    "sam": "yoZ06aMxZJJ28mfd3POQ",
-    "josh": "TxGEqnHWrfWFTfGW9XjX",
-    "arnold": "VR6AewLTigWG4xSOukaG",
-    "callum": "N2lVS1w4EtoT3dr4eOWO",
-    "charlie": "IKne3meq5aSn9XLyUdCD",
-}
-
-current_voice = "rachel"
+VOICES_DIRECTORY = Path(__file__).with_name("voices")
+current_voice = "en_US-ljspeech-medium"
 tts_queue: asyncio.Queue = asyncio.Queue()
 background_tasks: set[asyncio.Task] = set()
 last_joined_channel_id = 0
 
 
+@functools.lru_cache(maxsize=1)
+def load_voice(name: str) -> PiperVoice:
+    """Loads a voice, downloading it first if it isn't installed."""
+    VOICES_DIRECTORY.mkdir(exist_ok=True)
+    download_voice(name, VOICES_DIRECTORY)
+    return PiperVoice.load(VOICES_DIRECTORY / f"{name}.onnx")
+
+
+def installed_voices() -> list[str]:
+    """Returns the names of the downloaded voices."""
+    return sorted(path.stem for path in VOICES_DIRECTORY.glob("*.onnx"))
+
+
 def generate_audio(text: str) -> bytes:
-    """Generates MP3 audio for text; runs in a worker thread."""
-    audio = client.text_to_speech.convert(
-        VOICES[current_voice],
-        text=text,
-        model_id="eleven_flash_v2",
-        voice_settings=VoiceSettings(
-            stability=0.5, similarity_boost=0.75, style=0.0, use_speaker_boost=True
-        ),
-    )
-    return b"".join(audio)
+    """Generates WAV audio for text; runs in a worker thread."""
+    audio = io.BytesIO()
+    with wave.open(audio, "wb") as wav_file:
+        load_voice(current_voice).synthesize_wav(text, wav_file)
+    return audio.getvalue()
 
 
 def active_voice_client() -> discord.VoiceClient | None:
@@ -110,23 +105,14 @@ async def play_tts(text: str) -> None:
         print("Warning: bot is not connected to a voice channel; dropping callout")
         return
 
-    audio_data = await asyncio.to_thread(generate_audio, text)
+    audio = io.BytesIO(await asyncio.to_thread(generate_audio, text))
+    finished = asyncio.Event()
 
-    with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as temp_file:
-        temp_file.write(audio_data)
-        audio_path = temp_file.name
+    def after_playback(error: Exception | None) -> None:
+        bot.loop.call_soon_threadsafe(finished.set)
 
-    try:
-        finished = asyncio.Event()
-
-        def after_playback(error: Exception | None) -> None:
-            bot.loop.call_soon_threadsafe(finished.set)
-
-        voice_client.play(discord.FFmpegPCMAudio(audio_path), after=after_playback)
-        await finished.wait()
-    finally:
-        with contextlib.suppress(OSError):
-            os.remove(audio_path)
+    voice_client.play(discord.FFmpegPCMAudio(audio, pipe=True), after=after_playback)
+    await finished.wait()
 
 
 async def playback_consumer() -> None:
@@ -181,7 +167,8 @@ async def receive_messages(reader: asyncio.StreamReader, writer: asyncio.StreamW
 
 @bot.event
 async def setup_hook() -> None:
-    """Starts playback and the engine listener once, before connecting to Discord."""
+    """Loads the voice and starts playback and the engine listener before connecting to Discord."""
+    await asyncio.to_thread(load_voice, current_voice)
     start_task(playback_consumer())
     await asyncio.start_server(receive_messages, HOST, PORT)
     print(f"Listening for engine messages on {HOST}:{PORT}")
@@ -191,7 +178,7 @@ async def setup_hook() -> None:
 async def on_ready() -> None:
     print(f"{bot.user} is now running!")
     print(f"Current voice: {current_voice}")
-    print(f"Available voices: {', '.join(VOICES.keys())}")
+    print(f"Available voices: {', '.join(installed_voices())}")
 
 
 @bot.command()
@@ -252,33 +239,13 @@ async def voice(ctx, voice_name: str | None = None) -> None:
     global current_voice
 
     if voice_name is None:
-        voice_list = "\n".join([f"**{name}** - {get_voice_description(name)}" for name in VOICES])
-        await ctx.send(f"**Current voice:** {current_voice}\n\n**Available voices:**\n{voice_list}")
-        return
-
-    voice_name = voice_name.lower()
-    if voice_name in VOICES:
+        voices = "\n".join(installed_voices())
+        await ctx.send(f"**Current voice:** {current_voice}\n\n**Available voices:**\n{voices}")
+    elif voice_name in installed_voices():
         current_voice = voice_name
         await ctx.send(f"Voice changed to: **{current_voice}**")
     else:
         await ctx.send("Invalid voice! Use `!voice` to see available voices.")
-
-
-def get_voice_description(voice_name: str) -> str:
-    """Get description for a voice"""
-    descriptions = {
-        "rachel": "Calm, young female",
-        "domi": "Strong, confident female",
-        "bella": "Soft, friendly female",
-        "antoni": "Well-rounded male",
-        "adam": "Deep male narrator",
-        "sam": "Raspy young male",
-        "josh": "Conversational male",
-        "arnold": "Crisp male narrator",
-        "callum": "Hoarse middle-aged male",
-        "charlie": "Casual Australian male",
-    }
-    return descriptions.get(voice_name, "Unknown")
 
 
 if __name__ == "__main__":
