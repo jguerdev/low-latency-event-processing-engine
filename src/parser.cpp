@@ -1,13 +1,55 @@
 #include "parser.h"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstddef>
 #include <system_error>
+#include <utility>
 
 namespace ch = std::chrono;
 
 namespace {
+
+constexpr auto event_types = std::to_array<std::pair<std::string_view, EventType>>({
+    { "CHALLENGE_MODE_END", EventType::ChallengeModeEnd },
+    { "CHALLENGE_MODE_START", EventType::ChallengeModeStart },
+    { "COMBATANT_INFO", EventType::CombatantInfo },
+    { "COMBAT_LOG_VERSION", EventType::CombatLogVersion },
+    { "ENCOUNTER_END", EventType::EncounterEnd },
+    { "ENCOUNTER_START", EventType::EncounterStart },
+    { "RANGE_DAMAGE", EventType::RangeDamage },
+    { "RANGE_MISSED", EventType::RangeMissed },
+    { "SPELL_CAST_START", EventType::SpellCastStart },
+    { "SPELL_CAST_SUCCESS", EventType::SpellCastSuccess },
+    { "SPELL_DAMAGE", EventType::SpellDamage },
+    { "SPELL_INTERRUPT", EventType::SpellInterrupt },
+    { "SPELL_MISSED", EventType::SpellMissed },
+    { "SPELL_PERIODIC_DAMAGE", EventType::SpellPeriodicDamage },
+    { "SWING_DAMAGE", EventType::SwingDamage },
+    { "SWING_MISSED", EventType::SwingMissed },
+    { "UNIT_DESTROYED", EventType::UnitDestroyed },
+    { "UNIT_DIED", EventType::UnitDied },
+    { "ZONE_CHANGE", EventType::ZoneChange },
+});
+
+// Returns the type for an event name, or Other for events the engine doesn't tell apart.
+EventType parse_event_type(std::string_view name)
+{
+    const auto* const entry
+        = std::ranges::find(event_types, name, &std::pair<std::string_view, EventType>::first);
+    return entry == event_types.end() ? EventType::Other : entry->second;
+}
+
+// Parses a hexadecimal field such as "0x511", or returns 0 when it is malformed.
+std::uint32_t parse_hex(std::string_view text)
+{
+    std::uint32_t value = 0;
+    if (text.starts_with("0x")) {
+        std::from_chars(text.data() + 2, text.data() + text.size(), value, 16);
+    }
+    return value;
+}
 
 // Parses a non-negative decimal integer, rejecting signs, trailing characters,
 // and overflow.
@@ -156,7 +198,7 @@ int parse_spec_id(std::string_view line, const Fields& fields)
 
 } // namespace
 
-std::optional<ch::system_clock::time_point> parse_timestamp(std::string_view timestamp)
+std::optional<TimePoint> parse_timestamp(std::string_view timestamp)
 {
     constexpr std::size_t npos = std::string_view::npos;
 
@@ -239,51 +281,56 @@ std::optional<CombatEvent> parse_line(std::string_view line)
         return std::nullopt;
     }
 
-    const std::string_view event_type = head.substr(separator + 2);
-    if (event_type.empty()) {
+    const std::string_view event_name = head.substr(separator + 2);
+    if (event_name.empty()) {
         return std::nullopt;
     }
 
-    CombatEvent event { };
+    CombatEvent event;
     event.time_stamp   = *timestamp;
-    event.event_type   = std::string { event_type };
+    event.type         = parse_event_type(event_name);
     event.source_id    = std::string { fields[1] };
     event.name         = clean_name(fields[2]);
     event.target_name  = clean_name(fields[6]);
-    event.source_flags = std::string { fields[3] };
+    event.source_flags = parse_hex(fields[3]);
     event.target_id    = std::string { fields[5] };
     event.npc_id       = extract_npc_id(fields[1]);
 
-    // Spell payload columns only exist on spell events; a non-numeric value
-    // such as PARRY in SWING_MISSED yields 0 without rejecting the record.
-    event.spell_id = parse_uint(fields[9]).value_or(0);
-    // The interrupted spell ID follows the spell school column in real
-    // SPELL_INTERRUPT records.
-    if (event.event_type == "SPELL_INTERRUPT") {
-        event.interrupted_spell_id = parse_uint(fields[12]).value_or(0);
-    }
-
-    const auto field_value = [&fields](std::size_t index) {
+    const auto number_at = [&fields](std::size_t index) {
         return parse_uint(fields[index]).value_or(0);
     };
+    event.spell_id = number_at(9);
 
-    if (event.event_type == "ENCOUNTER_START") {
-        event.encounter_id = field_value(1);
-        event.group_size   = field_value(4);
-        event.instance_id  = field_value(5);
-    } else if (event.event_type == "ENCOUNTER_END") {
-        event.encounter_id = field_value(1);
-        event.group_size   = field_value(4);
-    } else if (event.event_type == "CHALLENGE_MODE_START") {
-        event.instance_id    = field_value(2);
-        event.keystone_level = field_value(4);
-    } else if (event.event_type == "CHALLENGE_MODE_END" || event.event_type == "ZONE_CHANGE") {
-        event.instance_id = field_value(1);
-    } else if (event.event_type == "COMBAT_LOG_VERSION") {
+    switch (event.type) {
+    case EventType::SpellInterrupt:
+        event.interrupted_spell_id = number_at(12);
+        break;
+    case EventType::EncounterStart:
+        event.encounter_id = number_at(1);
+        event.group_size   = number_at(4);
+        event.instance_id  = number_at(5);
+        break;
+    case EventType::EncounterEnd:
+        event.encounter_id = number_at(1);
+        event.group_size   = number_at(4);
+        break;
+    case EventType::ChallengeModeStart:
+        event.instance_id    = number_at(2);
+        event.keystone_level = number_at(4);
+        break;
+    case EventType::ChallengeModeEnd:
+    case EventType::ZoneChange:
+        event.instance_id = number_at(1);
+        break;
+    case EventType::CombatLogVersion:
         event.advanced_logging = fields[3] == "1";
-    } else if (event.event_type == "COMBATANT_INFO") {
+        break;
+    case EventType::CombatantInfo:
         event.spec_id = parse_spec_id(line, fields);
         event.name.clear();
+        break;
+    default:
+        break;
     }
 
     return event;
