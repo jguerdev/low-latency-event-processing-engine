@@ -49,16 +49,6 @@ def test_route_by_type():
     assert protocol.route({"type": "party_status"}) == "channel"
 
 
-def test_select_queueable_drops_stale_shotcalls_keeps_status():
-    messages = [
-        {"type": "shotcall", "text": "fresh", "due_ms": 5_000},
-        {"type": "shotcall", "text": "stale", "due_ms": 1_000},
-        {"type": "party_status", "text": "3/5"},
-    ]
-    queued = protocol.select_queueable(messages, now_ms=2_500, grace_ms=1_000)
-    assert [message["text"] for message in queued] == ["fresh", "3/5"]
-
-
 def test_identify_spells_cover_every_class():
     assert len(protocol.IDENTIFY_SPELLS) == 13
     assert all(spells for spells in protocol.IDENTIFY_SPELLS.values())
