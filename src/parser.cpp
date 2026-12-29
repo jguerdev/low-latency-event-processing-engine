@@ -13,7 +13,7 @@ namespace {
 // and overflow.
 std::optional<int> parse_uint(std::string_view text)
 {
-    if (text.empty()) {
+    if (text.starts_with('-')) {
         return std::nullopt;
     }
 
@@ -114,7 +114,7 @@ std::optional<int> parse_timezone_offset(std::string_view text)
     }
 
     const auto hours = parse_uint(hours_text);
-    if (!hours) {
+    if (!hours || *hours > 14) {
         return std::nullopt;
     }
 
@@ -203,7 +203,9 @@ std::optional<ch::system_clock::time_point> parse_timestamp(std::string_view tim
     if (!month || !day || !year || !hour || !minute || !second) {
         return std::nullopt;
     }
-    if (*hour > 23 || *minute > 59 || *second > 59) {
+    constexpr int last_year_in_nanoseconds = 2261;
+    if (*year < 1970 || *year > last_year_in_nanoseconds || *month > 12 || *day > 31 || *hour > 23
+        || *minute > 59 || *second > 59) {
         return std::nullopt;
     }
 
