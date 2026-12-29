@@ -328,11 +328,11 @@ void ShotCallEngine::handle_player_event(const CombatEvent& event)
     Player& player   = player_iter->second;
     player.last_seen = event.time_stamp;
 
-    if (Constants::is_ignorable_event(event.event_type)) {
+    if (event.event_type != "SPELL_CAST_SUCCESS") {
         return;
     }
 
-    if (Constants::is_battle_rez(event.spell_id) && event.event_type == "SPELL_CAST_SUCCESS") {
+    if (Constants::is_battle_rez(event.spell_id)) {
         if (auto it = roster_.find(event.target_id); it != roster_.end()) {
             it->second.is_alive = true;
         }

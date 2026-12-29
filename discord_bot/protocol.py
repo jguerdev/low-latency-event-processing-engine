@@ -14,7 +14,7 @@ DEFAULT_GRACE_MS: Final = 2000
 
 # Mirror of Constants::identifying_spells, grouped by class.
 IDENTIFY_SPELLS: Final[dict[str, tuple[str, ...]]] = {
-    "Death Knight": ("Death's Advance (48743)", "Anti-Magic Shell (48707)"),
+    "Death Knight": ("Death's Advance (48265)", "Anti-Magic Shell (48707)"),
     "Demon Hunter": ("Immolation Aura (258920)", "Vengeful Retreat (198793)"),
     "Druid": ("Mark of the Wild (1126)", "Regrowth (8936)"),
     "Evoker": ("Blessing of the Bronze (364342)", "Living Flame (361469)"),

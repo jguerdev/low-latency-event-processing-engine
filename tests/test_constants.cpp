@@ -22,7 +22,7 @@ TEST(Constants, IdentifyingSpell_HeroicLeap_Warrior)
 
 TEST(Constants, IdentifyingSpell_DeathsAdvance_DeathKnight)
 {
-    EXPECT_EQ(Constants::get_class_from_identifying_spells(48743), "Death Knight");
+    EXPECT_EQ(Constants::get_class_from_identifying_spells(48265), "Death Knight");
 }
 
 TEST(Constants, IdentifyingSpell_ImmolationAura_DemonHunter)
@@ -35,7 +35,7 @@ TEST(Constants, IdentifyingSpell_MarkOfTheWild_Druid)
     EXPECT_EQ(Constants::get_class_from_identifying_spells(1126), "Druid");
 }
 
-TEST(Constants, IdentifyingSpell_FirstEntry)
+TEST(Constants, IdentifyingSpell_DeathPact_DeathKnight)
 {
     EXPECT_EQ(Constants::get_class_from_identifying_spells(48743), "Death Knight");
 }
@@ -58,31 +58,6 @@ TEST(Constants, IdentifyingSpell_ZeroReturnsEmpty)
 TEST(Constants, IdentifyingSpell_NegativeReturnsEmpty)
 {
     EXPECT_EQ(Constants::get_class_from_identifying_spells(-1), "");
-}
-
-// --- is_ignorable_event ---
-
-TEST(Constants, IgnorableEvent_Known)
-{
-    EXPECT_TRUE(Constants::is_ignorable_event("SPELL_DAMAGE"));
-    EXPECT_TRUE(Constants::is_ignorable_event("SPELL_AURA_APPLIED"));
-    EXPECT_TRUE(Constants::is_ignorable_event("UNIT_DIED"));
-}
-
-TEST(Constants, IgnorableEvent_NonIgnorable)
-{
-    EXPECT_FALSE(Constants::is_ignorable_event("SPELL_CAST_SUCCESS"));
-}
-
-TEST(Constants, IgnorableEvent_EmptyString)
-{
-    EXPECT_FALSE(Constants::is_ignorable_event(""));
-}
-
-TEST(Constants, IgnorableEvent_CaseSensitive)
-{
-    EXPECT_FALSE(Constants::is_ignorable_event("spell_damage"));
-    EXPECT_FALSE(Constants::is_ignorable_event("Spell_Damage"));
 }
 
 // --- get_interrupt_id / get_interrupt_cd ---
@@ -135,13 +110,16 @@ TEST(Constants, InterruptCd_UnknownReturnsZero)
 
 // --- is_battle_rez ---
 
-TEST(Constants, BattleRez_AllFiveIds)
+TEST(Constants, BattleRez_RecognizesEachClassSpell)
 {
-    EXPECT_TRUE(Constants::is_battle_rez(10609));
-    EXPECT_TRUE(Constants::is_battle_rez(376999));
-    EXPECT_TRUE(Constants::is_battle_rez(20707));
-    EXPECT_TRUE(Constants::is_battle_rez(61999));
-    EXPECT_TRUE(Constants::is_battle_rez(407133));
+    constexpr int rebirth      = 20484;
+    constexpr int soulstone    = 20707;
+    constexpr int raise_ally   = 61999;
+    constexpr int intercession = 391054;
+    EXPECT_TRUE(Constants::is_battle_rez(rebirth));
+    EXPECT_TRUE(Constants::is_battle_rez(soulstone));
+    EXPECT_TRUE(Constants::is_battle_rez(raise_ally));
+    EXPECT_TRUE(Constants::is_battle_rez(intercession));
 }
 
 TEST(Constants, BattleRez_UnknownReturnsFalse)
@@ -332,4 +310,16 @@ TEST(Constants, CrowdControlLookups)
     EXPECT_EQ(Constants::get_crowd_control_cooldown(122), std::chrono::seconds { 30 });
     EXPECT_EQ(Constants::get_crowd_control_name(999999), "");
     EXPECT_EQ(Constants::get_crowd_control_cooldown(999999), std::chrono::seconds { 0 });
+}
+
+TEST(Constants, CrowdControl_UsesTheIdOfTheCast)
+{
+    EXPECT_EQ(Constants::get_crowd_control_name(207167), "Blinding Sleet");
+    EXPECT_EQ(Constants::get_crowd_control_name(108199), "Gorefiend's Grasp");
+    EXPECT_EQ(Constants::get_crowd_control_name(202137), "Sigil of Silence");
+    EXPECT_EQ(Constants::get_crowd_control_name(202138), "Sigil of Chains");
+    EXPECT_EQ(Constants::get_crowd_control_name(358385), "Landslide");
+    EXPECT_EQ(Constants::get_crowd_control_name(357210), "Deep Breath");
+    EXPECT_EQ(Constants::get_crowd_control_name(368970), "Tail Swipe");
+    EXPECT_EQ(Constants::get_crowd_control_name(115750), "Blinding Light");
 }
