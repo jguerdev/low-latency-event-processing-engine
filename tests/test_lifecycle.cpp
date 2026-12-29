@@ -10,6 +10,7 @@
 
 #include "line_reader.h"
 
+namespace ch = std::chrono;
 namespace fs = std::filesystem;
 
 namespace {
@@ -84,23 +85,42 @@ TEST(Lifecycle, SelectLatestLog_NoLogsReturnsEmpty)
     EXPECT_EQ(select_latest_log((directory.path() / "missing").string()), "");
 }
 
-TEST(Lifecycle, ReplayFile_ParsesEveryLine)
+TEST(Lifecycle, ReadCompleteLine_WaitsForTheRestOfAHalfWrittenLine)
 {
     const TempDirectory directory;
-    const fs::path log = directory.path() / "sample.txt";
-    {
-        std::ofstream file(log);
-        file << "6/14/2025 18:03:13.665-4  CHALLENGE_MODE_START,\"Cinderbrew Meadery\",2661,506,"
-                "13,[9,10,147]\n";
-        file << "\n";
-        file << "6/14/2025 18:03:38.808-4  UNIT_DIED,0000000000000000,nil,0x80000000,0x80000000,"
-                "Creature-0-4218-2661-9671-217126-0001CDF1A1,\"Over-Indulged Patron\",0xa28,0x0,0\n";
-        file << "not a combat log line\n";
-    }
+    const fs::path log = directory.path() / "WoWCombatLog.txt";
+    std::ofstream writer { log };
+    std::ifstream reader { log };
+    std::string line;
 
-    ShotCallEngine engine;
-    EXPECT_EQ(replay_file(log.string(), engine), 2u);
-    EXPECT_EQ(replay_file((directory.path() / "missing.txt").string(), engine), 0u);
+    writer << "first\nhalf" << std::flush;
+    EXPECT_TRUE(read_complete_line(reader, line));
+    EXPECT_EQ(line, "first");
+    EXPECT_FALSE(read_complete_line(reader, line));
+
+    writer << "-written\n"
+           << std::flush;
+    EXPECT_TRUE(read_complete_line(reader, line));
+    EXPECT_EQ(line, "half-written");
+    EXPECT_FALSE(read_complete_line(reader, line));
+}
+
+TEST(Lifecycle, MonitorFile_ReplayHandlesEveryLineUntilStrictViolation)
+{
+    const TempDirectory directory;
+    const fs::path log = directory.path() / "WoWCombatLog.txt";
+    write_file(log,
+        "6/14/2025 18:03:13.665-4  CHALLENGE_MODE_START,\"Cinderbrew Meadery\",2661,506,13,[9,10,147]\n"
+        "\n"
+        "not a combat log line\n"
+        "6/14/2025 18:05:58.129-4  ENCOUNTER_START,2900,\"Brewmaster Aldryr\",8,3,2661\r\n");
+
+    ShotCallEngine engine { ch::milliseconds { 2500 }, ch::milliseconds { 1000 },
+        ch::milliseconds { 3000 }, ch::milliseconds { 25000 }, true };
+    monitor_file(directory.path().string(), log.string(), engine, std::stop_token { }, true);
+
+    EXPECT_TRUE(engine.party_status().in_run);
+    EXPECT_TRUE(engine.strict_party_violation());
 }
 
 TEST(Lifecycle, MonitorFile_ReturnsWhenStopFlagSet)
