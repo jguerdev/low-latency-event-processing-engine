@@ -1,5 +1,11 @@
 #include "line_reader.h"
 
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <thread>
+
 volatile std::sig_atomic_t stop_requested = 0;
 
 namespace ch = std::chrono;
@@ -7,20 +13,14 @@ namespace ch = std::chrono;
 namespace {
 
 // Strips a trailing carriage return and parses one line, feeding the engine.
-// Returns true when an event was handled.
-bool handle_log_line(std::string& line, ShotCallEngine& engine)
+void handle_log_line(std::string& line, ShotCallEngine& engine)
 {
-    if (!line.empty() && line.back() == '\r') {
+    if (line.ends_with('\r')) {
         line.pop_back();
     }
-    if (line.empty()) {
-        return false;
-    }
-    if (auto event = parse_line(line)) {
+    if (const auto event = parse_line(line)) {
         engine.handle_event(*event);
-        return true;
     }
-    return false;
 }
 
 } // namespace
@@ -83,22 +83,14 @@ std::string get_latest_combat_log(const std::string& logs_directory)
     return latest_file;
 }
 
-std::size_t replay_file(const std::string& filename, ShotCallEngine& engine)
+bool read_complete_line(std::istream& file, std::string& line)
 {
-    std::ifstream file { filename };
-    if (!file.is_open()) {
-        std::cerr << "Failed to open combat log for replay: " << filename << std::endl;
-        return 0;
+    if (std::getline(file, line) && !file.eof()) {
+        return true;
     }
-
-    std::size_t events = 0;
-    std::string line;
-    while (std::getline(file, line)) {
-        if (handle_log_line(line, engine)) {
-            ++events;
-        }
-    }
-    return events;
+    file.clear();
+    file.seekg(-static_cast<std::streamoff>(line.size()), std::ios::cur);
+    return false;
 }
 
 void monitor_file(const std::string& directory, const std::string& initial_file,
@@ -111,22 +103,19 @@ void monitor_file(const std::string& directory, const std::string& initial_file,
     }
 
     std::string current_file = initial_file;
-    if (replay) {
-        replay_file(current_file, engine);
+    if (!replay) {
+        log_file.seekg(0, std::ios::end);
     }
-    log_file.clear();
-    log_file.seekg(0, std::ios::end);
     std::cout << "Monitoring: " << current_file << std::endl;
 
     std::string line;
     auto last_rotation_check = ch::steady_clock::now();
     while (stop_requested == 0 && !stop_token.stop_requested()
         && !engine.strict_party_violation()) {
-        if (std::getline(log_file, line)) {
+        if (read_complete_line(log_file, line)) {
             handle_log_line(line, engine);
             continue;
         }
-        log_file.clear();
 
         const auto now = ch::steady_clock::now();
         if (now - last_rotation_check >= ch::seconds { 2 }) {
