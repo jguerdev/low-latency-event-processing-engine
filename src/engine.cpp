@@ -7,6 +7,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -68,35 +69,25 @@ EnemyAbilityRuntime* find_ability(
     return nullptr;
 }
 
-// Builds the class's interrupt abilities with zeroed cooldowns.
-std::map<int, AbilityState> build_interrupt_map(const std::string& class_name)
+// Returns the class's abilities from a table, keyed by spell ID and ready to use.
+std::map<int, AbilityState> build_abilities(
+    std::span<const Constants::PlayerAbility> table, std::string_view class_name)
 {
     std::map<int, AbilityState> abilities;
-    for (const auto& [interrupt_class, spell_name, spell_id, cooldown] : Constants::interrupt_data) {
-        if (interrupt_class == class_name) {
-            abilities[spell_id] = AbilityState { spell_id, cooldown };
+    for (const auto& ability : table) {
+        if (ability.class_name == class_name) {
+            abilities.emplace(ability.id, AbilityState { &ability, { } });
         }
     }
     return abilities;
 }
 
-// Builds the class's crowd-control abilities with zeroed cooldowns.
-std::map<int, AbilityState> build_crowd_control_map(const std::string& class_name)
+// Sets a player's class and resets their interrupts and crowd control to match.
+void assign_class(Player& player, std::string_view class_name)
 {
-    std::map<int, AbilityState> abilities;
-    for (const auto& [cc_class, spell_name, spell_id, cooldown] : Constants::crowd_control_data) {
-        if (cc_class == class_name) {
-            abilities[spell_id] = AbilityState { spell_id, cooldown };
-        }
-    }
-    return abilities;
-}
-
-// Resets a player's interrupt and crowd-control state from the class tables.
-void initialize_player_abilities(Player& player, const std::string& class_name)
-{
-    player.interrupts    = build_interrupt_map(class_name);
-    player.crowd_control = build_crowd_control_map(class_name);
+    player.class_name    = class_name;
+    player.interrupts    = build_abilities(Constants::interrupts, class_name);
+    player.crowd_control = build_abilities(Constants::crowd_controls, class_name);
 }
 
 // Builds the spoken text for one dispatched call; all templates live here.
@@ -338,10 +329,10 @@ void ShotCallEngine::handle_player_event(const CombatEvent& event)
         }
     } else if (auto interrupt_it = player.interrupts.find(event.spell_id);
         interrupt_it != player.interrupts.end()) {
-        interrupt_it->second.on_cooldown_until = event.time_stamp + interrupt_it->second.cooldown;
+        interrupt_it->second.on_cooldown_until = event.time_stamp + interrupt_it->second.ability->cooldown;
     } else if (auto cc_it = player.crowd_control.find(event.spell_id);
         cc_it != player.crowd_control.end()) {
-        cc_it->second.on_cooldown_until = event.time_stamp + cc_it->second.cooldown;
+        cc_it->second.on_cooldown_until = event.time_stamp + cc_it->second.ability->cooldown;
     }
 }
 
@@ -373,8 +364,8 @@ void ShotCallEngine::handle_combatant_info(const CombatEvent& event)
         }
     }
 
-    const std::string class_name { Constants::get_class_from_spec(event.spec_id) };
-    if (class_name.empty()) {
+    const auto* spec = Constants::find_by_id(Constants::specs, event.spec_id);
+    if (spec == nullptr) {
         return;
     }
 
@@ -383,13 +374,12 @@ void ShotCallEngine::handle_combatant_info(const CombatEvent& event)
     if (inserted) {
         player.guid = event.source_id;
     }
-    if (inserted || player.class_name != class_name) {
-        initialize_player_abilities(player, class_name);
+    if (player.class_name != spec->class_name) {
+        assign_class(player, spec->class_name);
     }
-    player.class_name = class_name;
-    player.spec_id    = event.spec_id;
-    player.spec_name  = std::string { Constants::get_spec_name(event.spec_id) };
-    player.last_seen  = event.time_stamp;
+    player.spec_id   = event.spec_id;
+    player.spec_name = spec->name;
+    player.last_seen = event.time_stamp;
 }
 
 void ShotCallEngine::learn_player_name(const std::string& guid, std::string_view name)
@@ -471,50 +461,23 @@ std::optional<ch::time_point<ch::system_clock>> ShotCallEngine::next_actionable_
     return shot_call_queue_.begin()->first - call_lead_;
 }
 
-std::optional<Assignment> ShotCallEngine::find_available_interrupter(
-    const ch::time_point<ch::system_clock>& call_time)
+std::optional<Assignment> ShotCallEngine::find_available(
+    std::map<int, AbilityState> Player::* abilities, ch::time_point<ch::system_clock> call_time) const
 {
     std::optional<Assignment> best;
     ch::time_point<ch::system_clock> best_ready { };
-    for (const auto& entry : roster_) {
-        const Player& player = entry.second;
-        if (!player.is_alive || !player_in_current_run(entry.first, player)) {
+    for (const auto& [guid, player] : roster_) {
+        if (!player.is_alive || !player_in_current_run(guid, player)) {
             continue;
         }
 
-        for (const auto& ability : player.interrupts) {
-            if (ability.second.on_cooldown_until > call_time) {
+        for (const auto& [spell_id, state] : player.*abilities) {
+            if (state.on_cooldown_until > call_time) {
                 continue;
             }
-            if (!best || ability.second.on_cooldown_until < best_ready) {
-                best       = Assignment { entry.first, player.name, ability.first,
-                    std::string { Constants::get_interrupt_name(ability.first) } };
-                best_ready = ability.second.on_cooldown_until;
-            }
-        }
-    }
-    return best;
-}
-
-std::optional<Assignment> ShotCallEngine::find_available_ccer(
-    const ch::time_point<ch::system_clock>& call_time)
-{
-    std::optional<Assignment> best;
-    ch::time_point<ch::system_clock> best_ready { };
-    for (const auto& entry : roster_) {
-        const Player& player = entry.second;
-        if (!player.is_alive || !player_in_current_run(entry.first, player)) {
-            continue;
-        }
-
-        for (const auto& ability : player.crowd_control) {
-            if (ability.second.on_cooldown_until > call_time) {
-                continue;
-            }
-            if (!best || ability.second.on_cooldown_until < best_ready) {
-                best       = Assignment { entry.first, player.name, ability.first,
-                    std::string { Constants::get_crowd_control_name(ability.first) } };
-                best_ready = ability.second.on_cooldown_until;
+            if (!best || state.on_cooldown_until < best_ready) {
+                best       = Assignment { guid, player.name, spell_id, std::string { state.ability->name } };
+                best_ready = state.on_cooldown_until;
             }
         }
     }
@@ -536,7 +499,7 @@ void ShotCallEngine::reserve_assignment(
             return false;
         }
         const auto reservation = std::min(
-            reservation_window_, ch::duration_cast<ch::milliseconds>(ability_iter->second.cooldown));
+            reservation_window_, ch::duration_cast<ch::milliseconds>(ability_iter->second.ability->cooldown));
         ability_iter->second.on_cooldown_until
             = std::max(ability_iter->second.on_cooldown_until, due + reservation);
         return true;
@@ -644,10 +607,10 @@ std::vector<EngineMessage> ShotCallEngine::dispatch_due_locked(
         std::optional<Assignment> assignment;
         switch (call.profile->mechanic) {
         case Constants::Mechanic::Kick:
-            assignment = find_available_interrupter(call.due);
+            assignment = find_available(&Player::interrupts, call.due);
             break;
         case Constants::Mechanic::Stun:
-            assignment = find_available_ccer(call.due);
+            assignment = find_available(&Player::crowd_control, call.due);
             break;
         default:
             break;
@@ -721,21 +684,16 @@ void ShotCallEngine::process_shotcalls(const std::stop_token& stop_token)
 
 void ShotCallEngine::identify_player(const CombatEvent& event)
 {
-    std::string class_name { Constants::get_class_from_identifying_spells(event.spell_id) };
-    if (class_name.empty()) {
-        class_name = std::string { Constants::get_class_from_interrupt_spell(event.spell_id) };
-    }
-    if (class_name.empty()) {
-        class_name = std::string { Constants::get_class_from_cc_spell(event.spell_id) };
-    }
+    const std::string_view class_name = Constants::get_class_from_spell(event.spell_id);
     if (class_name.empty()) {
         return;
     }
 
-    Player new_player { event.source_id, event.name, class_name, build_interrupt_map(class_name),
-        build_crowd_control_map(class_name) };
-    new_player.last_seen = event.time_stamp;
-    roster_.emplace(event.source_id, std::move(new_player));
+    Player& player   = roster_[event.source_id];
+    player.guid      = event.source_id;
+    player.name      = event.name;
+    player.last_seen = event.time_stamp;
+    assign_class(player, class_name);
 }
 
 void ShotCallEngine::identify_enemy(const CombatEvent& event)

@@ -27,24 +27,13 @@ namespace ch = std::chrono;
 
 namespace Constants {
 struct EnemySpellProfile;
+struct PlayerAbility;
 }
 
 // Tracks a player ability's cooldown state.
 struct AbilityState {
-    int id;
-    ch::seconds cooldown { };
+    const Constants::PlayerAbility* ability = nullptr;
     ch::time_point<ch::system_clock> on_cooldown_until;
-
-    AbilityState(int ability_id, ch::seconds cooldown_duration)
-        : id { ability_id }
-        , cooldown { cooldown_duration }
-    {
-    }
-    AbilityState()
-        : id { 0 }
-        , cooldown { ch::seconds { 0 } }
-    {
-    }
 };
 
 // Runtime scheduling state for one enemy ability; profile data stays immutable.
@@ -108,19 +97,6 @@ struct Player {
     bool is_alive = true;
     // Timestamp of the most recent event carrying this player's GUID.
     ch::time_point<ch::system_clock> last_seen;
-
-    Player(std::string player_guid, std::string player_name, std::string player_class,
-        std::map<int, AbilityState> interrupt_abilities,
-        std::map<int, AbilityState> crowd_control_abilities)
-        : guid { std::move(player_guid) }
-        , name { std::move(player_name) }
-        , class_name { std::move(player_class) }
-        , interrupts { std::move(interrupt_abilities) }
-        , crowd_control { std::move(crowd_control_abilities) }
-    {
-    }
-
-    Player() = default;
 };
 
 // A tracked enemy and the abilities generated from its static profile.
@@ -227,10 +203,8 @@ private:
     void learn_player_name(const std::string& guid, std::string_view name);
     // Returns a living player and the earliest-ready ability for the call, or
     // nullopt if none is available. The player's name may be empty.
-    std::optional<Assignment> find_available_interrupter(
-        const ch::time_point<ch::system_clock>& call_time);
-    std::optional<Assignment> find_available_ccer(
-        const ch::time_point<ch::system_clock>& call_time);
+    std::optional<Assignment> find_available(std::map<int, AbilityState> Player::* abilities,
+        ch::time_point<ch::system_clock> call_time) const;
     // Extends the assigned ability's cooldown to reserve it for the call.
     void reserve_assignment(const Assignment& assignment, ch::time_point<ch::system_clock> due);
 

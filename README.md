@@ -160,8 +160,8 @@ python -m piper_tts.download_voices --download-dir discord_bot/voices en_US-less
 ## How to update enemy data
 
 `include/constants.h` holds all static game data. Enemy abilities live in the `enemy_data` table:
-one `EnemySpellProfile` per `(enemy_id, spell_id)` pair with first cast, cooldown, callout, and a
-`Mechanic`. Only `Kick` assigns an interrupter and only `Stun` assigns a crowd controller;
+one `EnemySpellProfile` per `(enemy_id, spell_id)` pair with the dungeon, spell name, first cast,
+cooldown, callout, and a `Mechanic`. Only `Kick` assigns an interrupter and only `Stun` assigns a crowd controller;
 `Dispel`, `TankHit`, `Movement`, and `Awareness` announce text without an assignee. After editing
 the table, run the validation tests, which check unique pairs, positive cooldowns, non-negative
 first casts, non-empty callouts, and coverage of every mechanic:
