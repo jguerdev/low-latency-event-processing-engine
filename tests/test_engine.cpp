@@ -1366,17 +1366,17 @@ TEST(Engine, SkullBashCooldownDoesNotBlockSolarBeam)
     EXPECT_EQ(dispatched.assignment->spell_name, "Solar Beam");
 }
 
-// Returns the interrupt assigned to a hunter who has just cast one, or an empty string.
+// Returns the interrupt assigned to a player who has just cast a spell, or an empty string.
 std::string interrupt_assigned_after_cast(int spec_id, int cast_spell_id)
 {
     ShotCallEngine engine;
     const auto now = ch::system_clock::now();
     engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_combatant_info("Player-1-HUN", spec_id, now));
-    engine.handle_event(make_event("SPELL_CAST_SUCCESS", "Player-1-HUN", "Hunter", PLAYER_FLAG,
+    engine.handle_event(make_combatant_info("Player-1-AAA", spec_id, now));
+    engine.handle_event(make_event("SPELL_CAST_SUCCESS", "Player-1-AAA", "Player", PLAYER_FLAG,
         "Creature-0-0-0-0-999-0", cast_spell_id, "", now));
     engine.handle_event(make_event("SPELL_CAST_SUCCESS", "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-HUN", 434793, "216293", now));
+        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
 
     std::string assigned;
     engine.set_shotcall_callback([&](const EngineMessage& message) {
@@ -1386,12 +1386,27 @@ std::string interrupt_assigned_after_cast(int spec_id, int cast_spell_id)
     return assigned;
 }
 
-TEST(Engine, HunterIsAssignedTheInterruptOfTheirSpec)
+TEST(Engine, PlayerIsAssignedTheInterruptOfTheirSpec)
 {
-    constexpr int feign_death = 5384;
-    EXPECT_EQ(interrupt_assigned_after_cast(253, feign_death), "Counter Shot");
-    EXPECT_EQ(interrupt_assigned_after_cast(254, feign_death), "Counter Shot");
-    EXPECT_EQ(interrupt_assigned_after_cast(255, feign_death), "Muzzle");
+    constexpr int unrelated_spell = 1;
+    const auto interrupt_for
+        = [](int spec_id) { return interrupt_assigned_after_cast(spec_id, unrelated_spell); };
+
+    EXPECT_EQ(interrupt_for(253), "Counter Shot");
+    EXPECT_EQ(interrupt_for(254), "Counter Shot");
+    EXPECT_EQ(interrupt_for(255), "Muzzle");
+    EXPECT_EQ(interrupt_for(102), "Solar Beam");
+    EXPECT_EQ(interrupt_for(103), "Skull Bash");
+    EXPECT_EQ(interrupt_for(104), "Skull Bash");
+    EXPECT_EQ(interrupt_for(105), "Skull Bash");
+    EXPECT_EQ(interrupt_for(258), "Silence");
+}
+
+TEST(Engine, HolyAndDisciplinePriestsAreNotAskedToInterrupt)
+{
+    constexpr int flash_heal = 2061;
+    EXPECT_EQ(interrupt_assigned_after_cast(256, flash_heal), "");
+    EXPECT_EQ(interrupt_assigned_after_cast(257, flash_heal), "");
 }
 
 TEST(Engine, HunterInterruptOnCooldownIsNotAssigned)
