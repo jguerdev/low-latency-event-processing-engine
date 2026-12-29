@@ -222,6 +222,7 @@ private:
     bool strict_party_violation_ = false;
     std::map<std::string, Player> roster_;
     std::map<std::string, Enemy> enemy_roster_;
+    std::set<std::string> dead_enemies_;
     std::set<std::string> run_roster_;
     // Scheduled calls ordered by their predicted cast time.
     std::multimap<ch::time_point<ch::system_clock>, ScheduledShotCall> shot_call_queue_;

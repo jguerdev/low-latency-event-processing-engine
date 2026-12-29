@@ -265,6 +265,21 @@ TEST(Engine, CCCast_PutsOnCooldown)
     engine.handle_event(cc_ev);
 }
 
+TEST(Engine, DamageFromADeadEnemyDoesNotTrackItAgain)
+{
+    ShotCallEngine engine;
+    const auto now = ch::system_clock::now();
+    engine.handle_event(make_challenge_start(now));
+    engine.handle_event(make_event("SPELL_CAST_SUCCESS", "Creature-0-0-0-0-216293-ABC", "Mob",
+        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
+    engine.handle_event(
+        make_event("UNIT_DIED", "", "", "", "Creature-0-0-0-0-216293-ABC", 0, "", now));
+    engine.handle_event(make_event("SPELL_PERIODIC_DAMAGE", "Creature-0-0-0-0-216293-ABC", "Mob",
+        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now + ch::seconds { 1 }));
+
+    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 3500 }), 0u);
+}
+
 TEST(Engine, OnlyACastStartsAPlayerCooldown)
 {
     ShotCallEngine engine;

@@ -288,6 +288,7 @@ bool ShotCallEngine::player_in_current_run(const std::string& guid, const Player
 void ShotCallEngine::clear_enemies_and_calls()
 {
     enemy_roster_.clear();
+    dead_enemies_.clear();
     shot_call_queue_.clear();
 }
 
@@ -298,6 +299,7 @@ void ShotCallEngine::handle_death(const CombatEvent& event)
         return;
     }
 
+    dead_enemies_.insert(event.target_id);
     if (auto it = enemy_roster_.find(event.target_id); it != enemy_roster_.end()) {
         // Queued calls are discarded lazily when their turn comes up.
         enemy_roster_.erase(it);
@@ -699,7 +701,7 @@ void ShotCallEngine::identify_player(const CombatEvent& event)
 
 void ShotCallEngine::identify_enemy(const CombatEvent& event)
 {
-    if (event.npc_id.empty() || !Constants::is_tracked_enemy(event.npc_id)) {
+    if (dead_enemies_.contains(event.source_id) || !Constants::is_tracked_enemy(event.npc_id)) {
         return;
     }
 
