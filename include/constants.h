@@ -1,7 +1,3 @@
-// Static WoW game data: class-identifying spells, interrupt/CC abilities and
-// cooldowns, battle rez spell IDs, and enemy ability timings. All
-// data is constexpr for compile-time evaluation.
-
 #ifndef SHOTCALLERENGINEWOW_CONSTANTS_H
 #define SHOTCALLERENGINEWOW_CONSTANTS_H
 
@@ -9,69 +5,92 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <memory>
+#include <span>
 #include <string_view>
-#include <tuple>
-#include <utility>
 
 namespace Constants {
 
-inline constexpr std::array<std::pair<int, std::string_view>, 28> identifying_spells = { {
-    // Death Knight
-    { 48265, "Death Knight" }, // Death's Advance (all specs, movement)
-    { 48743, "Death Knight" }, // Death Pact (all specs, self-heal)
-    { 48707, "Death Knight" }, // Anti-Magic Shell (all specs, defensive)
-    // Demon Hunter
-    { 258920, "Demon Hunter" }, // Immolation Aura (all specs)
-    { 198793, "Demon Hunter" }, // Vengeful Retreat (all specs, movement)
-    // Druid
-    { 1126, "Druid" }, // Mark of the Wild (all specs, buff)
-    { 8936, "Druid" }, // Regrowth (all specs, self-heal)
-    // Evoker
-    { 364342, "Evoker" }, // Blessing of the Bronze (all specs, buff)
-    { 361469, "Evoker" }, // Living Flame (all specs, heal/damage)
-    // Hunter
-    { 5384, "Hunter" }, // Feign Death (all specs)
-    // Mage
-    { 1459, "Mage" }, // Arcane Intellect (all specs, buff)
-    { 1953, "Mage" }, // Blink (all specs, movement)
-    { 212653, "Mage" }, // Shimmer (all specs, talent replaces Blink)
-    // Monk
-    { 116670, "Monk" }, // Vivify (all specs, self-heal)
-    { 109132, "Monk" }, // Roll (all specs, movement)
-    { 115008, "Monk" }, // Chi Torpedo (all specs, talent replaces Roll)
-    // Paladin
-    { 19750, "Paladin" }, // Flash of Light (all specs, self-heal)
-    { 190784, "Paladin" }, // Divine Steed (all specs, movement)
-    // Priest
-    { 21562, "Priest" }, // Power Word: Fortitude (all specs, buff)
-    { 2061, "Priest" }, // Flash Heal (all specs, self-heal)
-    // Rogue
-    { 1784, "Rogue" }, // Stealth (all specs)
-    { 36554, "Rogue" }, // Shadowstep (all specs, movement)
-    // Shaman
-    { 8004, "Shaman" }, // Healing Surge (all specs, self-heal)
-    { 462854, "Shaman" }, // Skyfury (all specs, mastery buff)
-    // Warlock
-    { 111771, "Warlock" }, // Demonic Gateway (all specs, movement utility)
-    { 29893, "Warlock" }, // Create Soulwell (all specs, healthstone well)
-    // Warrior
-    { 6673, "Warrior" }, // Battle Shout (all specs, buff)
-    { 6544, "Warrior" }, // Heroic Leap (all specs, movement)
-} };
+using std::chrono_literals::operator""ms;
+using std::chrono_literals::operator""s;
 
-constexpr std::string_view get_class_from_identifying_spells(int spell_id)
-{
-    for (const auto& [id, class_name] : identifying_spells) {
-        if (id == spell_id) {
-            return class_name;
-        }
-    }
+struct IdentifyingSpell {
+    int id;
+    std::string_view class_name;
+    std::string_view name;
+};
 
-    return "";
-}
+struct Spec {
+    int id;
+    std::string_view class_name;
+    std::string_view name;
+};
 
-// Current spec IDs mapped to class and to the combined "Spec Class" name.
-inline constexpr std::array<std::tuple<int, std::string_view, std::string_view>, 40> spec_data = { {
+inline constexpr std::span<const int> any_spec;
+
+struct PlayerAbility {
+    int id;
+    std::string_view class_name;
+    std::string_view name;
+    std::chrono::seconds cooldown;
+    std::span<const int> required_specs = any_spec;
+};
+
+struct BattleRez {
+    int id;
+    std::string_view name;
+};
+
+enum class Mechanic : std::uint8_t { Kick,
+    Stun,
+    Dispel,
+    TankHit,
+    Movement,
+    Awareness };
+
+struct EnemySpellProfile {
+    std::string_view dungeon;
+    std::string_view enemy_id;
+    int spell_id;
+    std::string_view spell_name;
+    std::chrono::milliseconds first_cast;
+    std::chrono::milliseconds cooldown;
+    std::string_view callout;
+    Mechanic mechanic;
+};
+
+inline constexpr auto identifying_spells = std::to_array<IdentifyingSpell>({
+    { 48265, "Death Knight", "Death's Advance" },
+    { 48743, "Death Knight", "Death Pact" },
+    { 48707, "Death Knight", "Anti-Magic Shell" },
+    { 258920, "Demon Hunter", "Immolation Aura" },
+    { 198793, "Demon Hunter", "Vengeful Retreat" },
+    { 1126, "Druid", "Mark of the Wild" },
+    { 8936, "Druid", "Regrowth" },
+    { 364342, "Evoker", "Blessing of the Bronze" },
+    { 361469, "Evoker", "Living Flame" },
+    { 5384, "Hunter", "Feign Death" },
+    { 1459, "Mage", "Arcane Intellect" },
+    { 1953, "Mage", "Blink" },
+    { 212653, "Mage", "Shimmer" },
+    { 116670, "Monk", "Vivify" },
+    { 109132, "Monk", "Roll" },
+    { 115008, "Monk", "Chi Torpedo" },
+    { 19750, "Paladin", "Flash of Light" },
+    { 190784, "Paladin", "Divine Steed" },
+    { 21562, "Priest", "Power Word: Fortitude" },
+    { 2061, "Priest", "Flash Heal" },
+    { 1784, "Rogue", "Stealth" },
+    { 36554, "Rogue", "Shadowstep" },
+    { 8004, "Shaman", "Healing Surge" },
+    { 462854, "Shaman", "Skyfury" },
+    { 111771, "Warlock", "Demonic Gateway" },
+    { 29893, "Warlock", "Create Soulwell" },
+    { 6673, "Warrior", "Battle Shout" },
+    { 6544, "Warrior", "Heroic Leap" },
+});
+
+inline constexpr auto specs = std::to_array<Spec>({
     { 250, "Death Knight", "Blood Death Knight" },
     { 251, "Death Knight", "Frost Death Knight" },
     { 252, "Death Knight", "Unholy Death Knight" },
@@ -112,193 +131,164 @@ inline constexpr std::array<std::tuple<int, std::string_view, std::string_view>,
     { 71, "Warrior", "Arms Warrior" },
     { 72, "Warrior", "Fury Warrior" },
     { 73, "Warrior", "Protection Warrior" },
-} };
+});
 
-// Returns the class for a spec ID, or an empty view for an unknown spec.
-constexpr std::string_view get_class_from_spec(int spec_id)
+inline constexpr std::array ranged_hunter_specs   = { 253, 254 };
+inline constexpr std::array survival_hunter_specs = { 255 };
+
+inline constexpr auto interrupts = std::to_array<PlayerAbility>({
+    { 47528, "Death Knight", "Mind Freeze", 15s },
+    { 183752, "Demon Hunter", "Disrupt", 15s },
+    { 106839, "Druid", "Skull Bash", 15s },
+    { 78675, "Druid", "Solar Beam", 60s },
+    { 351338, "Evoker", "Quell", 20s },
+    { 187707, "Hunter", "Muzzle", 15s, survival_hunter_specs },
+    { 147362, "Hunter", "Counter Shot", 24s, ranged_hunter_specs },
+    { 2139, "Mage", "Counterspell", 25s },
+    { 116705, "Monk", "Spear Hand Strike", 15s },
+    { 96231, "Paladin", "Rebuke", 15s },
+    { 15487, "Priest", "Silence", 30s },
+    { 1766, "Rogue", "Kick", 15s },
+    { 57994, "Shaman", "Wind Shear", 12s },
+    { 19647, "Warlock", "Spell Lock", 24s },
+    { 6552, "Warrior", "Pummel", 15s },
+});
+
+inline constexpr auto crowd_controls = std::to_array<PlayerAbility>({
+    { 207167, "Death Knight", "Blinding Sleet", 60s },
+    { 108199, "Death Knight", "Gorefiend's Grasp", 90s },
+    { 179057, "Demon Hunter", "Chaos Nova", 45s },
+    { 202137, "Demon Hunter", "Sigil of Silence", 90s },
+    { 207684, "Demon Hunter", "Sigil of Misery", 120s },
+    { 202138, "Demon Hunter", "Sigil of Chains", 60s },
+    { 102359, "Druid", "Mass Entanglement", 30s },
+    { 102793, "Druid", "Ursol's Vortex", 60s },
+    { 132469, "Druid", "Typhoon", 30s },
+    { 358385, "Evoker", "Landslide", 90s },
+    { 357210, "Evoker", "Deep Breath", 120s },
+    { 368970, "Evoker", "Tail Swipe", 180s },
+    { 109248, "Hunter", "Binding Shot", 45s },
+    { 122, "Mage", "Frost Nova", 30s },
+    { 31661, "Mage", "Dragon's Breath", 45s },
+    { 113724, "Mage", "Ring of Frost", 45s },
+    { 157981, "Mage", "Blast Wave", 30s },
+    { 119381, "Monk", "Leg Sweep", 60s },
+    { 116844, "Monk", "Ring of Peace", 45s },
+    { 115750, "Paladin", "Blinding Light", 90s },
+    { 8122, "Priest", "Psychic Scream", 40s },
+    { 192058, "Shaman", "Capacitor Totem", 60s },
+    { 51485, "Shaman", "Earthgrab Totem", 30s },
+    { 51490, "Shaman", "Thunderstorm", 30s },
+    { 197214, "Shaman", "Sundering", 30s },
+    { 5484, "Warlock", "Howl of Terror", 40s },
+    { 30283, "Warlock", "Shadowfury", 60s },
+    { 5246, "Warrior", "Intimidating Shout", 90s },
+    { 46968, "Warrior", "Shockwave", 40s },
+});
+
+inline constexpr auto battle_rezzes = std::to_array<BattleRez>({
+    { 20484, "Rebirth" },
+    { 20707, "Soulstone" },
+    { 61999, "Raise Ally" },
+    { 391054, "Intercession" },
+});
+
+inline constexpr auto enemy_data = std::to_array<EnemySpellProfile>({
+    { "Eco-dome", "245092", 1215850, "Earthcrusher", 20000ms, 37000ms, "AoE", Mechanic::Stun },
+    { "Eco-dome", "234883", 1221152, "Gorging Smash", 6500ms, 18200ms, "AoE", Mechanic::Stun },
+    { "Eco-dome", "242631", 1235368, "Arcane Slash", 6900ms, 15800ms, "Tank Frontal", Mechanic::TankHit },
+    { "Eco-dome", "236995", 1226111, "Volatile Ejection", 15000ms, 20600ms, "Ejection", Mechanic::Movement },
+    { "Eco-dome", "234957", 1221483, "Arcing Energy", 15000ms, 20600ms, "Dispel", Mechanic::Dispel },
+    { "Eco-dome", "234962", 1221679, "Farstalker's Leap", 6000ms, 13300ms, "Leap", Mechanic::Movement },
+    { "Tazavesh", "180567", 357827, "Frantic Rip", 5000ms, 17000ms, "Leap", Mechanic::Movement },
+    { "Tazavesh", "246285", 1240912, "Pierce", 14300ms, 23000ms, "Buster", Mechanic::TankHit },
+    { "Tazavesh", "246285", 1240821, "Energized Slam", 8000ms, 23000ms, "Spread", Mechanic::Awareness },
+    { "Tazavesh", "178165", 355429, "Tidal Stomp", 11300ms, 23000ms, "AOE", Mechanic::Stun },
+    { "Tazavesh", "178141", 355132, "Invigorating Fish Stick", 9700ms, 27900ms, "Fish sticks", Mechanic::Awareness },
+    { "Tazavesh", "180429", 357238, "Wandering Pulsar", 13600ms, 26700ms, "Pulsar", Mechanic::Awareness },
+    { "Tazavesh", "179386", 368661, "Sword Toss", 8300ms, 14500ms, "Toss", Mechanic::Movement },
+    { "Tazavesh", "177716", 351119, "Shuriken Blitz", 8000ms, 18200ms, "Tee Pee", Mechanic::Kick },
+    { "Tazavesh", "177816", 355915, "Glyph of Restraint", 7300ms, 17000ms, "Dispel", Mechanic::Dispel },
+    { "Tazavesh", "180431", 357260, "Unstable Rift", 13300ms, 21800ms, "Unstable Rift", Mechanic::Kick },
+    { "Halls of Atonement", "164557", 326409, "Thrash", 8900ms, 23000ms, "AOE", Mechanic::Stun },
+    { "Halls of Atonement", "167607", 1235326, "Disrupting Screech", 15900ms, 32800ms, "Stop casting", Mechanic::Stun },
+    { "Halls of Atonement", "164562", 326450, "Loyal Beasts", 15300ms, 24200ms, "Loyal Beast", Mechanic::Kick },
+    { "Halls of Atonement", "165414", 325876, "Mark of Obliteration", 9700ms, 24200ms, "Dispel", Mechanic::Dispel },
+    { "Floodgate", "230748", 465827, "Warp Blood", 6800ms, 19400ms, "Warp blood", Mechanic::Awareness },
+    { "Floodgate", "231014", 465120, "Wind Up", 8300ms, 17000ms, "Loaderbots spinning", Mechanic::Awareness },
+    { "Dawnbreaker", "214761", 432448, "Stygian Seed", 8300ms, 23000ms, "Seed", Mechanic::Awareness },
+    { "Dawnbreaker", "214761", 431364, "Tormenting Ray", 3300ms, 10900ms, "Ray", Mechanic::Awareness },
+    { "Dawnbreaker", "210966", 451107, "Bursting Cocoon", 4900ms, 20600ms, "Cocoon", Mechanic::Awareness },
+    { "Dawnbreaker", "228540", 431309, "Ensnaring Shadows", 12400ms, 23000ms, "Curse", Mechanic::Dispel },
+    { "Dawnbreaker", "213892", 431309, "Ensnaring Shadows", 12400ms, 23000ms, "Curse", Mechanic::Dispel },
+    { "Dawnbreaker", "211261", 451102, "Shadowy Decay", 14300ms, 27800ms, "Aoe", Mechanic::Stun },
+    { "Dawnbreaker", "211261", 451119, "Abyssal Blast", 8300ms, 12100ms, "Dot", Mechanic::Dispel },
+    { "Dawnbreaker", "211262", 451119, "Abyssal Blast", 3900ms, 12100ms, "Dot", Mechanic::Dispel },
+    { "Dawnbreaker", "211263", 451119, "Abyssal Blast", 4900ms, 12100ms, "Dot", Mechanic::Dispel },
+    { "Dawnbreaker", "211263", 450854, "Dark Orb", 12100ms, 24300ms, "Orb", Mechanic::Awareness },
+    { "Ara-kara", "216293", 434793, "Resonant Barrage", 4000ms, 16900ms, "AoE Barrage", Mechanic::Kick },
+    { "Ara-kara", "217531", 434802, "Horrifying Shrill", 9600ms, 20800ms, "Fear", Mechanic::Kick },
+    { "Ara-kara", "218324", 438877, "Call of the Brood", 12100ms, 21900ms, "AoE", Mechanic::Stun },
+    { "Ara-kara", "216338", 1241693, "Locust Swarm", 6000ms, 30300ms, "AoE", Mechanic::Stun },
+    { "Ara-kara", "223253", 448248, "Revolting Volley", 4800ms, 20600ms, "Volley", Mechanic::Kick },
+    { "Ara-kara", "216364", 433841, "Venom Volley", 5800ms, 19000ms, "Volley", Mechanic::Kick },
+    { "Priory of the Sacred Flame", "206696", 427609, "Disrupting Shout", 20400ms, 23000ms, "Stop casting", Mechanic::Stun },
+    { "Priory of the Sacred Flame", "206696", 427621, "Impale", 3800ms, 15700ms, "Impale bleed", Mechanic::TankHit },
+    { "Priory of the Sacred Flame", "221760", 444743, "Fireball Volley", 9500ms, 24300ms, "Volley", Mechanic::Kick },
+    { "Priory of the Sacred Flame", "212826", 448485, "Shield Slam", 5900ms, 12100ms, "Tank Buster", Mechanic::TankHit },
+    { "Priory of the Sacred Flame", "212826", 448492, "Thunderclap", 14700ms, 15700ms, "AoE", Mechanic::Stun },
+    { "Priory of the Sacred Flame", "212831", 427897, "Heat Wave", 10800ms, 18200ms, "AoE", Mechanic::Stun },
+    { "Priory of the Sacred Flame", "239833", 424431, "Holy Radiance", 26100ms, 37600ms, "AoE", Mechanic::Stun },
+    { "Priory of the Sacred Flame", "206704", 448791, "Sacred Toll", 15500ms, 21700ms, "AoE", Mechanic::Stun },
+    { "Priory of the Sacred Flame", "206699", 446776, "Pounce", 7000ms, 15800ms, "Leap bleed", Mechanic::Movement },
+    { "Cinderbrew Meadery", "214697", 463206, "Tenderize", 8100ms, 18100ms, "Knock", Mechanic::Kick },
+    { "Cinderbrew Meadery", "210269", 463218, "Volatile Keg", 8500ms, 24200ms, "DoT", Mechanic::Kick },
+    { "Cinderbrew Meadery", "223423", 448619, "Reckless Delivery", 9100ms, 30300ms, "Charge", Mechanic::Kick },
+    { "Cinderbrew Meadery", "220946", 442995, "Swarming Surprise", 10300ms, 23000ms, "AoE", Mechanic::Kick },
+    { "Cinderbrew Meadery", "222964", 441434, "Failed Batch", 8700ms, 23000ms, "Batch", Mechanic::Stun },
+    { "Cinderbrew Meadery", "220141", 440687, "Honey Volley", 5900ms, 25400ms, "Volley", Mechanic::Kick },
+    { "Cinderbrew Meadery", "218671", 437956, "Erupting Inferno", 10500ms, 18200ms, "Dispel", Mechanic::Kick },
+});
+
+// Returns the row with the given ID, or nullptr when the table has none.
+template <typename Table>
+constexpr auto find_by_id(const Table& table, int id) -> const std::ranges::range_value_t<Table>*
 {
-    for (const auto& [id, class_name, spec_name] : spec_data) {
-        if (id == spec_id) {
-            return class_name;
-        }
-    }
+    const auto row = std::ranges::find(table, id, &std::ranges::range_value_t<Table>::id);
+    return row == table.end() ? nullptr : std::to_address(row);
+}
 
+// Returns the class that can cast a spell, or an empty view when it isn't class-specific.
+constexpr std::string_view get_class_from_spell(int spell_id)
+{
+    if (const auto* spell = find_by_id(identifying_spells, spell_id)) {
+        return spell->class_name;
+    }
+    if (const auto* interrupt = find_by_id(interrupts, spell_id)) {
+        return interrupt->class_name;
+    }
+    if (const auto* crowd_control = find_by_id(crowd_controls, spell_id)) {
+        return crowd_control->class_name;
+    }
     return "";
 }
 
-// Returns the combined "Spec Class" name, or an empty view for an unknown spec.
-constexpr std::string_view get_spec_name(int spec_id)
+// True when a player's spec can use an ability; a spec ID of 0 means unknown and allows any.
+constexpr bool can_use(const PlayerAbility& ability, int spec_id)
 {
-    for (const auto& [id, class_name, spec_name] : spec_data) {
-        if (id == spec_id) {
-            return spec_name;
-        }
-    }
-
-    return "";
+    return spec_id == 0 || ability.required_specs.empty()
+        || std::ranges::contains(ability.required_specs, spec_id);
 }
-
-inline constexpr std::array<
-    std::tuple<std::string_view, std::string_view, int, std::chrono::seconds>, 14>
-    interrupt_data = { {
-        { "Death Knight", "Mind Freeze", 47528, std::chrono::seconds { 15 } },
-        { "Demon Hunter", "Disrupt", 183752, std::chrono::seconds { 15 } },
-        { "Druid", "Skull Bash", 106839, std::chrono::seconds { 15 } },
-        { "Druid", "Solar Beam", 78675, std::chrono::seconds { 60 } },
-        { "Evoker", "Quell", 351338, std::chrono::seconds { 20 } },
-        { "Hunter", "Muzzle", 187707, std::chrono::seconds { 15 } },
-        { "Mage", "Counterspell", 2139, std::chrono::seconds { 24 } },
-        { "Monk", "Spear Hand Strike", 116705, std::chrono::seconds { 15 } },
-        { "Paladin", "Rebuke", 96231, std::chrono::seconds { 15 } },
-        { "Priest", "Silence", 15487, std::chrono::seconds { 45 } },
-        { "Rogue", "Kick", 1766, std::chrono::seconds { 15 } },
-        { "Shaman", "Wind Shear", 57994, std::chrono::seconds { 12 } },
-        { "Warlock", "Spell Lock", 19647, std::chrono::seconds { 24 } },
-        { "Warrior", "Pummel", 6552, std::chrono::seconds { 15 } },
-    } };
-
-constexpr int get_interrupt_id(std::string_view player_class)
-{
-    for (const auto& [class_name, spell_name, interrupt_id, interrupt_cd] : interrupt_data) {
-        if (player_class == class_name) {
-            return interrupt_id;
-        }
-    }
-
-    return { };
-}
-
-constexpr std::chrono::seconds get_interrupt_cd(std::string_view player_class)
-{
-    for (const auto& [class_name, spell_name, interrupt_id, interrupt_cd] : interrupt_data) {
-        if (player_class == class_name) {
-            return interrupt_cd;
-        }
-    }
-
-    return { };
-}
-
-// Returns the class that owns an interrupt spell, or empty for an unknown id.
-constexpr std::string_view get_class_from_interrupt_spell(int spell_id)
-{
-    for (const auto& [class_name, spell_name, interrupt_id, interrupt_cd] : interrupt_data) {
-        if (interrupt_id == spell_id) {
-            return class_name;
-        }
-    }
-
-    return "";
-}
-
-// Returns the interrupt's cooldown, independent of class or row order.
-constexpr std::chrono::seconds get_interrupt_cooldown(int spell_id)
-{
-    for (const auto& [class_name, spell_name, interrupt_id, interrupt_cd] : interrupt_data) {
-        if (interrupt_id == spell_id) {
-            return interrupt_cd;
-        }
-    }
-
-    return std::chrono::seconds(0);
-}
-
-// Returns the interrupt's name, independent of class or row order.
-constexpr std::string_view get_interrupt_name(int spell_id)
-{
-    for (const auto& [class_name, spell_name, interrupt_id, interrupt_cd] : interrupt_data) {
-        if (interrupt_id == spell_id) {
-            return spell_name;
-        }
-    }
-
-    return "";
-}
-
-inline constexpr std::array<
-    std::tuple<std::string_view, std::string_view, int, std::chrono::seconds>, 29>
-    crowd_control_data = {
-        { { "Death Knight", "Blinding Sleet", 207167, std::chrono::seconds { 60 } },
-            { "Death Knight", "Gorefiend's Grasp", 108199, std::chrono::seconds { 90 } },
-            { "Demon Hunter", "Chaos Nova", 179057, std::chrono::seconds { 60 } },
-            { "Demon Hunter", "Sigil of Silence", 202137, std::chrono::seconds { 90 } },
-            { "Demon Hunter", "Sigil of Misery", 207684, std::chrono::seconds { 90 } },
-            { "Demon Hunter", "Sigil of Chains", 202138, std::chrono::seconds { 90 } },
-            { "Druid", "Mass Entanglement", 102359, std::chrono::seconds { 30 } },
-            { "Druid", "Ursol's Vortex", 102793, std::chrono::seconds { 60 } },
-            { "Druid", "Typhoon", 132469, std::chrono::seconds { 30 } },
-            { "Evoker", "Landslide", 358385, std::chrono::seconds { 90 } },
-            { "Evoker", "Deep Breath", 357210, std::chrono::seconds { 120 } },
-            { "Evoker", "Tail Swipe", 368970, std::chrono::seconds { 90 } },
-            { "Hunter", "Binding Shot", 109248, std::chrono::seconds { 45 } },
-            { "Mage", "Frost Nova", 122, std::chrono::seconds { 30 } },
-            { "Mage", "Dragon's Breath", 31661, std::chrono::seconds { 45 } },
-            { "Mage", "Ring of Frost", 113724, std::chrono::seconds { 45 } },
-            { "Mage", "Blast Wave", 157981, std::chrono::seconds { 30 } },
-            { "Monk", "Leg Sweep", 119381, std::chrono::seconds { 60 } },
-            { "Monk", "Ring of Peace", 116844, std::chrono::seconds { 60 } },
-            { "Paladin", "Blinding Light", 115750, std::chrono::seconds { 90 } },
-            { "Priest", "Psychic Scream", 8122, std::chrono::seconds { 60 } },
-            { "Shaman", "Capacitor Totem", 192058, std::chrono::seconds { 60 } },
-            { "Shaman", "Earthgrab Totem", 51485, std::chrono::seconds { 30 } },
-            { "Shaman", "Thunderstorm", 51490, std::chrono::seconds { 45 } },
-            { "Shaman", "Sundering", 197214, std::chrono::seconds { 40 } },
-            { "Warlock", "Howl of Terror", 5484, std::chrono::seconds { 45 } },
-            { "Warlock", "Shadowfury", 30283, std::chrono::seconds { 60 } },
-            { "Warrior", "Intimidating Shout", 5246, std::chrono::seconds { 90 } },
-            { "Warrior", "Shockwave", 46968, std::chrono::seconds { 40 } } }
-    };
-
-// Returns the class that owns a crowd-control spell, or empty for an unknown id.
-constexpr std::string_view get_class_from_cc_spell(int spell_id)
-{
-    for (const auto& [class_name, spell_name, cc_spell_id, cc_cooldown] : crowd_control_data) {
-        if (cc_spell_id == spell_id) {
-            return class_name;
-        }
-    }
-
-    return "";
-}
-
-// Returns the crowd-control cooldown, independent of class or row order.
-constexpr std::chrono::seconds get_crowd_control_cooldown(int spell_id)
-{
-    for (const auto& [class_name, spell_name, cc_spell_id, cc_cooldown] : crowd_control_data) {
-        if (cc_spell_id == spell_id) {
-            return cc_cooldown;
-        }
-    }
-
-    return std::chrono::seconds(0);
-}
-
-// Returns the crowd-control name, independent of class or row order.
-constexpr std::string_view get_crowd_control_name(int spell_id)
-{
-    for (const auto& [class_name, spell_name, cc_spell_id, cc_cooldown] : crowd_control_data) {
-        if (cc_spell_id == spell_id) {
-            return spell_name;
-        }
-    }
-
-    return "";
-}
-
-inline constexpr std::array<int, 4> battle_rez_ids = { 20484, 20707, 61999, 391054 };
 
 constexpr bool is_battle_rez(int spell_id)
 {
-    return std::ranges::contains(battle_rez_ids, spell_id);
+    return find_by_id(battle_rezzes, spell_id) != nullptr;
 }
 
-// How a callout is delivered; only Kick and Stun assign a party member.
-enum class Mechanic : std::uint8_t { Kick,
-    Stun,
-    Dispel,
-    TankHit,
-    Movement,
-    Awareness };
+constexpr bool is_tracked_enemy(std::string_view enemy_id)
+{
+    return std::ranges::contains(enemy_data, enemy_id, &EnemySpellProfile::enemy_id);
+}
 
 // Returns the delivery protocol name for a mechanic.
 constexpr std::string_view get_mechanic_name(Mechanic mechanic)
@@ -319,98 +309,6 @@ constexpr std::string_view get_mechanic_name(Mechanic mechanic)
     }
 
     return "awareness";
-}
-
-// Immutable static data for one tracked enemy ability.
-struct EnemySpellProfile {
-    std::string_view enemy_id;
-    int spell_id;
-    std::chrono::milliseconds first_cast;
-    std::chrono::milliseconds cooldown;
-    std::string_view callout;
-    Mechanic mechanic;
-};
-
-inline constexpr std::array<EnemySpellProfile, 54> enemy_data = { {
-    // Eco-dome
-    { "245092", 1215850, std::chrono::milliseconds { 20000 }, std::chrono::milliseconds { 37000 }, "AoE", Mechanic::Stun },
-    { "234883", 1221152, std::chrono::milliseconds { 6500 }, std::chrono::milliseconds { 18200 }, "AoE", Mechanic::Stun },
-    { "242631", 1235368, std::chrono::milliseconds { 6900 }, std::chrono::milliseconds { 15800 }, "Tank Frontal", Mechanic::TankHit },
-    { "236995", 1226111, std::chrono::milliseconds { 15000 }, std::chrono::milliseconds { 20600 }, "Ejection", Mechanic::Movement },
-    { "234957", 1221483, std::chrono::milliseconds { 15000 }, std::chrono::milliseconds { 20600 }, "Dispel", Mechanic::Dispel },
-    { "234962", 1221679, std::chrono::milliseconds { 6000 }, std::chrono::milliseconds { 13300 }, "Leap", Mechanic::Movement },
-    // Tazavesh
-    { "180567", 357827, std::chrono::milliseconds { 5000 }, std::chrono::milliseconds { 17000 }, "Leap", Mechanic::Movement },
-    { "246285", 1240912, std::chrono::milliseconds { 14300 }, std::chrono::milliseconds { 23000 }, "Buster", Mechanic::TankHit },
-    { "246285", 1240821, std::chrono::milliseconds { 8000 }, std::chrono::milliseconds { 23000 }, "Spread", Mechanic::Awareness },
-    { "178165", 355429, std::chrono::milliseconds { 11300 }, std::chrono::milliseconds { 23000 }, "AOE", Mechanic::Stun },
-    { "178141", 355132, std::chrono::milliseconds { 9700 }, std::chrono::milliseconds { 27900 }, "Fish sticks", Mechanic::Awareness },
-    { "180429", 357238, std::chrono::milliseconds { 13600 }, std::chrono::milliseconds { 26700 }, "Pulsar", Mechanic::Awareness },
-    { "179386", 368661, std::chrono::milliseconds { 8300 }, std::chrono::milliseconds { 14500 }, "Toss", Mechanic::Movement },
-    { "177716", 351119, std::chrono::milliseconds { 8000 }, std::chrono::milliseconds { 18200 }, "Tee Pee", Mechanic::Kick },
-    { "177816", 355915, std::chrono::milliseconds { 7300 }, std::chrono::milliseconds { 17000 }, "Dispel", Mechanic::Dispel },
-    { "180431", 357260, std::chrono::milliseconds { 13300 }, std::chrono::milliseconds { 21800 }, "Unstable Rift", Mechanic::Kick },
-    // Halls of Atonement
-    { "164557", 326409, std::chrono::milliseconds { 8900 }, std::chrono::milliseconds { 23000 }, "AOE", Mechanic::Stun },
-    { "167607", 1235326, std::chrono::milliseconds { 15900 }, std::chrono::milliseconds { 32800 }, "Stop casting", Mechanic::Stun },
-    { "164562", 326450, std::chrono::milliseconds { 15300 }, std::chrono::milliseconds { 24200 }, "Loyal Beast", Mechanic::Kick },
-    { "165414", 325876, std::chrono::milliseconds { 9700 }, std::chrono::milliseconds { 24200 }, "Dispel", Mechanic::Dispel },
-    // Floodgate
-    { "230748", 465827, std::chrono::milliseconds { 6800 }, std::chrono::milliseconds { 19400 }, "Warp blood", Mechanic::Awareness },
-    { "231014", 465120, std::chrono::milliseconds { 8300 }, std::chrono::milliseconds { 17000 }, "Loaderbots spinning", Mechanic::Awareness },
-    // Dawnbreaker
-    { "214761", 432448, std::chrono::milliseconds { 8300 }, std::chrono::milliseconds { 23000 }, "Seed", Mechanic::Awareness },
-    { "214761", 431364, std::chrono::milliseconds { 3300 }, std::chrono::milliseconds { 10900 }, "Ray", Mechanic::Awareness },
-    { "210966", 451107, std::chrono::milliseconds { 4900 }, std::chrono::milliseconds { 20600 }, "Cocoon", Mechanic::Awareness },
-    { "228540", 431309, std::chrono::milliseconds { 12400 }, std::chrono::milliseconds { 23000 }, "Curse", Mechanic::Dispel },
-    { "213892", 431309, std::chrono::milliseconds { 12400 }, std::chrono::milliseconds { 23000 }, "Curse", Mechanic::Dispel },
-    { "211261", 451102, std::chrono::milliseconds { 14300 }, std::chrono::milliseconds { 27800 }, "Aoe", Mechanic::Stun },
-    { "211261", 451119, std::chrono::milliseconds { 8300 }, std::chrono::milliseconds { 12100 }, "Dot", Mechanic::Dispel },
-    { "211262", 451119, std::chrono::milliseconds { 3900 }, std::chrono::milliseconds { 12100 }, "Dot", Mechanic::Dispel },
-    { "211263", 451119, std::chrono::milliseconds { 4900 }, std::chrono::milliseconds { 12100 }, "Dot", Mechanic::Dispel },
-    { "211263", 450854, std::chrono::milliseconds { 12100 }, std::chrono::milliseconds { 24300 }, "Orb", Mechanic::Awareness },
-    // Ara-kara
-    { "216293", 434793, std::chrono::milliseconds { 4000 }, std::chrono::milliseconds { 16900 }, "AoE Barrage", Mechanic::Kick },
-    { "217531", 434802, std::chrono::milliseconds { 9600 }, std::chrono::milliseconds { 20800 }, "Fear", Mechanic::Kick },
-    { "218324", 438877, std::chrono::milliseconds { 12100 }, std::chrono::milliseconds { 21900 }, "AoE", Mechanic::Stun },
-    { "216338", 1241693, std::chrono::milliseconds { 6000 }, std::chrono::milliseconds { 30300 }, "AoE", Mechanic::Stun },
-    { "223253", 448248, std::chrono::milliseconds { 4800 }, std::chrono::milliseconds { 20600 }, "Volley", Mechanic::Kick },
-    { "216364", 433841, std::chrono::milliseconds { 5800 }, std::chrono::milliseconds { 19000 }, "Volley", Mechanic::Kick },
-    // Priory of the Sacred Flame
-    { "206696", 427609, std::chrono::milliseconds { 20400 }, std::chrono::milliseconds { 23000 }, "Stop casting", Mechanic::Stun },
-    { "206696", 427621, std::chrono::milliseconds { 3800 }, std::chrono::milliseconds { 15700 }, "Impale bleed", Mechanic::TankHit },
-    { "221760", 444743, std::chrono::milliseconds { 9500 }, std::chrono::milliseconds { 24300 }, "Volley", Mechanic::Kick },
-    { "212826", 448485, std::chrono::milliseconds { 5900 }, std::chrono::milliseconds { 12100 }, "Tank Buster", Mechanic::TankHit },
-    { "212826", 448492, std::chrono::milliseconds { 14700 }, std::chrono::milliseconds { 15700 }, "AoE", Mechanic::Stun },
-    { "212831", 427897, std::chrono::milliseconds { 10800 }, std::chrono::milliseconds { 18200 }, "AoE", Mechanic::Stun },
-    { "239833", 424431, std::chrono::milliseconds { 26100 }, std::chrono::milliseconds { 37600 }, "AoE", Mechanic::Stun },
-    { "206704", 448791, std::chrono::milliseconds { 15500 }, std::chrono::milliseconds { 21700 }, "AoE", Mechanic::Stun },
-    { "206699", 446776, std::chrono::milliseconds { 7000 }, std::chrono::milliseconds { 15800 }, "Leap bleed", Mechanic::Movement },
-    // Cinderbrew Meadery
-    { "214697", 463206, std::chrono::milliseconds { 8100 }, std::chrono::milliseconds { 18100 }, "Knock", Mechanic::Kick }, // Tenderize
-    { "210269", 463218, std::chrono::milliseconds { 8500 }, std::chrono::milliseconds { 24200 }, "DoT", Mechanic::Kick }, // Volatile Keg
-    { "223423", 448619, std::chrono::milliseconds { 9100 }, std::chrono::milliseconds { 30300 }, "Charge", Mechanic::Kick }, // Reckless Delivery
-    { "220946", 442995, std::chrono::milliseconds { 10300 }, std::chrono::milliseconds { 23000 }, "AoE", Mechanic::Kick }, // Swarming Surprise
-    { "222964", 441434, std::chrono::milliseconds { 8700 }, std::chrono::milliseconds { 23000 }, "Batch", Mechanic::Stun }, // Failed Batch
-    { "220141", 440687, std::chrono::milliseconds { 5900 }, std::chrono::milliseconds { 25400 }, "Volley", Mechanic::Kick }, // Honey Volley
-    { "218671", 437956, std::chrono::milliseconds { 10500 }, std::chrono::milliseconds { 18200 }, "Dispel", Mechanic::Kick }, // Erupting Inferno
-} };
-
-constexpr bool is_tracked_enemy(std::string_view enemy_id)
-{
-    return std::ranges::contains(enemy_data, enemy_id, &EnemySpellProfile::enemy_id);
-}
-
-constexpr bool is_interrupt(int spell_id)
-{
-    return std::ranges::any_of(
-        interrupt_data, [spell_id](const auto& ability) { return std::get<int>(ability) == spell_id; });
-}
-
-constexpr bool is_crowd_control(int spell_id)
-{
-    return std::ranges::any_of(
-        crowd_control_data, [spell_id](const auto& ability) { return std::get<int>(ability) == spell_id; });
 }
 
 } // namespace Constants
