@@ -20,10 +20,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-import socket
 import sys
 import tempfile
-import threading
 from collections.abc import Coroutine
 
 import discord
@@ -38,17 +36,24 @@ def require_env(name: str) -> str:
     """Returns an environment variable or exits with an actionable message."""
     value = os.environ.get(name, "").strip()
     if not value:
-        print(f"Error: {name} is not set. Export it before starting the bot.", file=sys.stderr)
-        sys.exit(1)
+        sys.exit(f"Error: {name} is not set. Export it before starting the bot.")
     return value
+
+
+def int_env(name: str, default: int) -> int:
+    """Returns a whole-number environment variable or exits with an actionable message."""
+    try:
+        return int(os.environ.get(name, "").strip() or default)
+    except ValueError:
+        sys.exit(f"Error: {name} must be a whole number.")
 
 
 DISCORD_BOT_TOKEN = require_env("DISCORD_BOT_TOKEN")
 ELEVENLABS_API_KEY = require_env("ELEVENLABS_API_KEY")
 HOST = os.environ.get("SHOTCALL_HOST", "127.0.0.1")
-PORT = int(os.environ.get("SHOTCALL_PORT", "9999"))
-STALE_GRACE_MS = int(os.environ.get("SHOTCALL_STALE_GRACE_MS", str(protocol.DEFAULT_GRACE_MS)))
-STATUS_CHANNEL_ID = os.environ.get("SHOTCALL_STATUS_CHANNEL_ID", "").strip()
+PORT = int_env("SHOTCALL_PORT", 9999)
+STALE_GRACE_MS = int_env("SHOTCALL_STALE_GRACE_MS", protocol.DEFAULT_GRACE_MS)
+STATUS_CHANNEL_ID = int_env("SHOTCALL_STATUS_CHANNEL_ID", 0)
 STATUS_TTS = os.environ.get("SHOTCALL_STATUS_TTS", "0") == "1"
 
 intents = discord.Intents.default()
@@ -74,8 +79,7 @@ VOICES = {
 current_voice = "rachel"
 tts_queue: asyncio.Queue = asyncio.Queue()
 background_tasks: set[asyncio.Task] = set()
-last_joined_channel_id: int | None = None
-started = False
+last_joined_channel_id = 0
 
 
 def generate_audio(text: str) -> bytes:
@@ -137,16 +141,7 @@ async def playback_consumer() -> None:
 
 def resolve_status_channel() -> discord.abc.Messageable | None:
     """Returns the configured status channel, or the last joined text channel."""
-    if STATUS_CHANNEL_ID:
-        try:
-            channel = bot.get_channel(int(STATUS_CHANNEL_ID))
-        except ValueError:
-            channel = None
-        if channel is not None:
-            return channel
-    if last_joined_channel_id is not None:
-        return bot.get_channel(last_joined_channel_id)
-    return None
+    return bot.get_channel(STATUS_CHANNEL_ID) or bot.get_channel(last_joined_channel_id)
 
 
 async def publish_status(text: str) -> None:
@@ -175,42 +170,28 @@ def handle_incoming(message: dict) -> None:
         tts_queue.put_nowait(message)
 
 
-def serve_socket(loop: asyncio.AbstractEventLoop) -> None:
-    """Accepts engine connections and forwards framed messages to the loop."""
-    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    server.bind((HOST, PORT))
-    server.listen(5)
-    print(f"Listening for engine messages on {HOST}:{PORT}")
+async def receive_messages(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """Handles the newline-framed messages of one engine connection."""
+    with contextlib.closing(writer):
+        async for line in reader:
+            message = protocol.parse_message(line.decode("utf-8", errors="replace"))
+            if message and not protocol.is_stale(message, protocol.now_ms(), STALE_GRACE_MS):
+                handle_incoming(message)
 
-    while True:
-        connection, _ = server.accept()
-        with connection:
-            buffer = ""
-            while True:
-                data = connection.recv(4096)
-                if not data:
-                    break
-                buffer += data.decode("utf-8", errors="replace")
-                lines = buffer.split("\n")
-                buffer = lines.pop()
-                parsed = [message for message in map(protocol.parse_message, lines) if message]
-                fresh = protocol.select_queueable(parsed, protocol.now_ms(), STALE_GRACE_MS)
-                for message in fresh:
-                    loop.call_soon_threadsafe(handle_incoming, message)
+
+@bot.event
+async def setup_hook() -> None:
+    """Starts playback and the engine listener once, before connecting to Discord."""
+    start_task(playback_consumer())
+    await asyncio.start_server(receive_messages, HOST, PORT)
+    print(f"Listening for engine messages on {HOST}:{PORT}")
 
 
 @bot.event
 async def on_ready() -> None:
-    global started
     print(f"{bot.user} is now running!")
     print(f"Current voice: {current_voice}")
     print(f"Available voices: {', '.join(VOICES.keys())}")
-    if started:
-        return
-    started = True
-    start_task(playback_consumer())
-    threading.Thread(target=serve_socket, args=(asyncio.get_running_loop(),), daemon=True).start()
 
 
 @bot.command()

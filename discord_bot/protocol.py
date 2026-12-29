@@ -67,10 +67,3 @@ def is_stale(message: dict[str, Any], now_ms: int, grace_ms: int = DEFAULT_GRACE
 def route(message: dict[str, Any]) -> str:
     """Returns "channel" for status updates and "tts" for everything else."""
     return "channel" if message.get("type") == "party_status" else "tts"
-
-
-def select_queueable(
-    messages: list[dict[str, Any]], now_ms: int, grace_ms: int = DEFAULT_GRACE_MS
-) -> list[dict[str, Any]]:
-    """Keeps status updates and shotcalls that are still inside the grace window."""
-    return [message for message in messages if not is_stale(message, now_ms, grace_ms)]
