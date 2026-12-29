@@ -1,9 +1,9 @@
 #include "parser.h"
 
+#include <array>
 #include <charconv>
 #include <cstddef>
 #include <system_error>
-#include <vector>
 
 namespace ch = std::chrono;
 
@@ -27,43 +27,39 @@ std::optional<int> parse_uint(std::string_view text)
     return value;
 }
 
-// Splits a line on commas. Double quotes group a field, "" is an escaped quote
-// inside a quoted field, and surrounding quotes are removed.
-std::vector<std::string> split_fields(std::string_view line)
-{
-    std::vector<std::string> fields;
-    std::string current;
-    bool in_quotes = false;
+constexpr std::size_t spec_id_field = 24;
+using Fields                        = std::array<std::string_view, spec_id_field + 1>;
 
-    for (std::size_t i = 0; i < line.size(); ++i) {
-        const char character = line[i];
-        if (in_quotes) {
-            if (character == '"') {
-                if (i + 1 < line.size() && line[i + 1] == '"') {
-                    current.push_back('"');
-                    ++i;
-                } else {
-                    in_quotes = false;
-                }
-            } else {
-                current.push_back(character);
-            }
-        } else if (character == '"') {
-            in_quotes = true;
-        } else if (character == ',') {
-            fields.push_back(std::move(current));
-            current.clear();
-        } else {
-            current.push_back(character);
+// Removes the next comma-separated field from the line and returns it without
+// its surrounding quotes. Doubled quotes inside a quoted field are kept.
+std::string_view take_field(std::string_view& line)
+{
+    std::size_t begin = 0;
+    std::size_t end   = 0;
+    if (line.starts_with('"')) {
+        begin = 1;
+        end   = line.find('"', begin);
+        while (end != std::string_view::npos && line.substr(end + 1).starts_with('"')) {
+            end = line.find('"', end + 2);
         }
+    } else {
+        end = line.find(',');
     }
-    fields.push_back(std::move(current));
-    return fields;
+
+    const std::string_view field = line.substr(begin, end - begin);
+    const std::size_t comma      = line.find(',', end);
+    line                         = comma == std::string_view::npos ? std::string_view { } : line.substr(comma + 1);
+    return field;
 }
 
-std::string_view field_at(const std::vector<std::string>& fields, std::size_t index)
+// Splits off the leading fields the parser uses; missing ones are empty.
+Fields split_fields(std::string_view line)
 {
-    return index < fields.size() ? std::string_view { fields[index] } : std::string_view { };
+    Fields fields;
+    for (auto& field : fields) {
+        field = take_field(line);
+    }
+    return fields;
 }
 
 // Extracts the NPC ID from a Creature GUID (fifth dash-delimited segment).
@@ -91,10 +87,14 @@ std::string extract_npc_id(std::string_view guid)
     return std::string { guid.substr(pos, end - pos) };
 }
 
-// Returns the character name without its "-Realm" suffix.
-std::string strip_realm(std::string_view name)
+// Returns the character name without its "-Realm" suffix or doubled quotes.
+std::string clean_name(std::string_view field)
 {
-    return std::string { name.substr(0, name.find('-')) };
+    std::string name { field.substr(0, field.find('-')) };
+    for (std::size_t pos = 0; (pos = name.find("\"\"", pos)) != std::string::npos; ++pos) {
+        name.erase(pos, 1);
+    }
+    return name;
 }
 
 // Returns the signed timezone offset in minutes, supporting integer and
@@ -130,7 +130,7 @@ std::optional<int> parse_timezone_offset(std::string_view text)
 
 // The spec ID is the numeric token before the talent-tree array; the anchor
 // survives the field inserted in 12.0+, where fields[24] would shift.
-int parse_spec_id(std::string_view line, const std::vector<std::string>& fields)
+int parse_spec_id(std::string_view line, const Fields& fields)
 {
     const std::size_t anchor = line.find("[(");
     if (anchor != std::string_view::npos) {
@@ -151,7 +151,7 @@ int parse_spec_id(std::string_view line, const std::vector<std::string>& fields)
         }
     }
 
-    return parse_uint(field_at(fields, 24)).value_or(0);
+    return parse_uint(fields[spec_id_field]).value_or(0);
 }
 
 } // namespace
@@ -227,9 +227,9 @@ std::optional<CombatEvent> parse_line(std::string_view line)
         return std::nullopt;
     }
 
-    const std::vector<std::string> fields = split_fields(line);
-    const std::string_view head           = field_at(fields, 0);
-    const std::size_t separator           = head.find("  ");
+    const Fields fields         = split_fields(line);
+    const std::string_view head = fields[0];
+    const std::size_t separator = head.find("  ");
     if (separator == std::string_view::npos) {
         return std::nullopt;
     }
@@ -247,26 +247,24 @@ std::optional<CombatEvent> parse_line(std::string_view line)
     CombatEvent event { };
     event.time_stamp   = *timestamp;
     event.event_type   = std::string { event_type };
-    event.source_id    = std::string { field_at(fields, 1) };
-    event.name         = strip_realm(field_at(fields, 2));
-    event.target_name  = strip_realm(field_at(fields, 6));
-    event.source_flags = std::string { field_at(fields, 3) };
-    event.target_id    = std::string { field_at(fields, 5) };
-    event.npc_id       = extract_npc_id(field_at(fields, 1));
+    event.source_id    = std::string { fields[1] };
+    event.name         = clean_name(fields[2]);
+    event.target_name  = clean_name(fields[6]);
+    event.source_flags = std::string { fields[3] };
+    event.target_id    = std::string { fields[5] };
+    event.npc_id       = extract_npc_id(fields[1]);
 
     // Spell payload columns only exist on spell events; a non-numeric value
     // such as PARRY in SWING_MISSED yields 0 without rejecting the record.
-    if (fields.size() > 9) {
-        event.spell_id = parse_uint(field_at(fields, 9)).value_or(0);
-    }
+    event.spell_id = parse_uint(fields[9]).value_or(0);
     // The interrupted spell ID follows the spell school column in real
     // SPELL_INTERRUPT records.
-    if (event.event_type == "SPELL_INTERRUPT" && fields.size() > 12) {
-        event.interrupted_spell_id = parse_uint(field_at(fields, 12)).value_or(0);
+    if (event.event_type == "SPELL_INTERRUPT") {
+        event.interrupted_spell_id = parse_uint(fields[12]).value_or(0);
     }
 
     const auto field_value = [&fields](std::size_t index) {
-        return parse_uint(field_at(fields, index)).value_or(0);
+        return parse_uint(fields[index]).value_or(0);
     };
 
     if (event.event_type == "ENCOUNTER_START") {
@@ -282,7 +280,7 @@ std::optional<CombatEvent> parse_line(std::string_view line)
     } else if (event.event_type == "CHALLENGE_MODE_END" || event.event_type == "ZONE_CHANGE") {
         event.instance_id = field_value(1);
     } else if (event.event_type == "COMBAT_LOG_VERSION") {
-        event.advanced_logging = field_at(fields, 3) == "1";
+        event.advanced_logging = fields[3] == "1";
     } else if (event.event_type == "COMBATANT_INFO") {
         event.spec_id = parse_spec_id(line, fields);
         event.name.clear();
