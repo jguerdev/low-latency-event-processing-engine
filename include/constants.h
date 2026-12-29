@@ -1,6 +1,6 @@
 // Static WoW game data: class-identifying spells, interrupt/CC abilities and
-// cooldowns, battle rez spell IDs, enemy ability timings, and combat log event
-// filters. All data is constexpr for compile-time evaluation.
+// cooldowns, battle rez spell IDs, and enemy ability timings. All
+// data is constexpr for compile-time evaluation.
 
 #ifndef SHOTCALLERENGINEWOW_CONSTANTS_H
 #define SHOTCALLERENGINEWOW_CONSTANTS_H
@@ -15,9 +15,10 @@
 
 namespace Constants {
 
-inline constexpr std::array<std::pair<int, std::string_view>, 27> identifying_spells = { {
+inline constexpr std::array<std::pair<int, std::string_view>, 28> identifying_spells = { {
     // Death Knight
-    { 48743, "Death Knight" }, // Death's Advance (all specs, movement)
+    { 48265, "Death Knight" }, // Death's Advance (all specs, movement)
+    { 48743, "Death Knight" }, // Death Pact (all specs, self-heal)
     { 48707, "Death Knight" }, // Anti-Magic Shell (all specs, defensive)
     // Demon Hunter
     { 258920, "Demon Hunter" }, // Immolation Aura (all specs)
@@ -137,52 +138,6 @@ constexpr std::string_view get_spec_name(int spec_id)
     return "";
 }
 
-inline constexpr std::array<std::string_view, 38> ignorable_events = {
-    "RANGE_DAMAGE",
-    "RANGE_MISSED",
-    "SPELL_AURA_APPLIED",
-    "SPELL_AURA_APPLIED_DOSE",
-    "SPELL_AURA_BROKEN",
-    "SPELL_AURA_BROKEN_SPELL",
-    "SPELL_AURA_REFRESH",
-    "SPELL_AURA_REMOVED",
-    "SPELL_AURA_REMOVED_DOSE",
-    "SPELL_CAST_FAILED",
-    "SPELL_CAST_START",
-    "SPELL_CREATE",
-    "SPELL_DAMAGE",
-    "SPELL_DISPEL_FAILED",
-    "SPELL_INSTAKILL",
-    "SPELL_INTERRUPT",
-    "SPELL_LEECH",
-    "SPELL_MISSED",
-    "SPELL_STOLEN",
-    "SPELL_SUMMON",
-    "SPELL_EMPOWER_START",
-    "SPELL_EMPOWER_END",
-    "SPELL_EMPOWER_INTERRUPT",
-    "SPELL_PERIODIC_DAMAGE",
-    "SPELL_PERIODIC_DRAIN",
-    "SPELL_PERIODIC_ENERGIZE",
-    "SPELL_PERIODIC_LEECH",
-    "SPELL_PERIODIC_MISSED",
-    "SPELL_BUILDING_DAMAGE",
-    "SPELL_BUILDING_HEAL",
-    "ENVIRONMENTAL_DAMAGE",
-    "DAMAGE_SHIELD",
-    "DAMAGE_SHIELD_MISSED",
-    "DAMAGE_SPLIT",
-    "PARTY_KILL",
-    "UNIT_DIED",
-    "UNIT_DESTROYED",
-    "UNIT_DISSIPATES",
-};
-
-constexpr bool is_ignorable_event(std::string_view event)
-{
-    return std::ranges::contains(ignorable_events, event);
-}
-
 inline constexpr std::array<
     std::tuple<std::string_view, std::string_view, int, std::chrono::seconds>, 14>
     interrupt_data = { {
@@ -263,18 +218,18 @@ constexpr std::string_view get_interrupt_name(int spell_id)
 inline constexpr std::array<
     std::tuple<std::string_view, std::string_view, int, std::chrono::seconds>, 29>
     crowd_control_data = {
-        { { "Death Knight", "Blinding Sleet", 207127, std::chrono::seconds { 60 } },
-            { "Death Knight", "Gorefiend's Grasp", 207167, std::chrono::seconds { 90 } },
+        { { "Death Knight", "Blinding Sleet", 207167, std::chrono::seconds { 60 } },
+            { "Death Knight", "Gorefiend's Grasp", 108199, std::chrono::seconds { 90 } },
             { "Demon Hunter", "Chaos Nova", 179057, std::chrono::seconds { 60 } },
-            { "Demon Hunter", "Sigil of Silence", 202138, std::chrono::seconds { 90 } },
+            { "Demon Hunter", "Sigil of Silence", 202137, std::chrono::seconds { 90 } },
             { "Demon Hunter", "Sigil of Misery", 207684, std::chrono::seconds { 90 } },
-            { "Demon Hunter", "Sigil of Chains", 204598, std::chrono::seconds { 90 } },
+            { "Demon Hunter", "Sigil of Chains", 202138, std::chrono::seconds { 90 } },
             { "Druid", "Mass Entanglement", 102359, std::chrono::seconds { 30 } },
             { "Druid", "Ursol's Vortex", 102793, std::chrono::seconds { 60 } },
             { "Druid", "Typhoon", 132469, std::chrono::seconds { 30 } },
-            { "Evoker", "Landslide", 371900, std::chrono::seconds { 90 } },
-            { "Evoker", "Deep Breath", 358269, std::chrono::seconds { 120 } },
-            { "Evoker", "Tail Swipe", 368725, std::chrono::seconds { 90 } },
+            { "Evoker", "Landslide", 358385, std::chrono::seconds { 90 } },
+            { "Evoker", "Deep Breath", 357210, std::chrono::seconds { 120 } },
+            { "Evoker", "Tail Swipe", 368970, std::chrono::seconds { 90 } },
             { "Hunter", "Binding Shot", 109248, std::chrono::seconds { 45 } },
             { "Mage", "Frost Nova", 122, std::chrono::seconds { 30 } },
             { "Mage", "Dragon's Breath", 31661, std::chrono::seconds { 45 } },
@@ -282,7 +237,7 @@ inline constexpr std::array<
             { "Mage", "Blast Wave", 157981, std::chrono::seconds { 30 } },
             { "Monk", "Leg Sweep", 119381, std::chrono::seconds { 60 } },
             { "Monk", "Ring of Peace", 116844, std::chrono::seconds { 60 } },
-            { "Paladin", "Blinding Light", 105421, std::chrono::seconds { 90 } },
+            { "Paladin", "Blinding Light", 115750, std::chrono::seconds { 90 } },
             { "Priest", "Psychic Scream", 8122, std::chrono::seconds { 60 } },
             { "Shaman", "Capacitor Totem", 192058, std::chrono::seconds { 60 } },
             { "Shaman", "Earthgrab Totem", 51485, std::chrono::seconds { 30 } },
@@ -330,7 +285,7 @@ constexpr std::string_view get_crowd_control_name(int spell_id)
     return "";
 }
 
-inline constexpr std::array<int, 5> battle_rez_ids = { 10609, 376999, 20707, 61999, 407133 };
+inline constexpr std::array<int, 4> battle_rez_ids = { 20484, 20707, 61999, 391054 };
 
 constexpr bool is_battle_rez(int spell_id)
 {

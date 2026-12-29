@@ -265,19 +265,23 @@ TEST(Engine, CCCast_PutsOnCooldown)
     engine.handle_event(cc_ev);
 }
 
-TEST(Engine, IgnorableEvent_DoesNotAffectCooldowns)
+TEST(Engine, OnlyACastStartsAPlayerCooldown)
 {
     ShotCallEngine engine;
-    auto now = ch::system_clock::now();
+    const auto now = ch::system_clock::now();
+    engine.handle_event(make_challenge_start(now));
+    engine.handle_event(make_event("SPELL_CAST_SUCCESS", "Player-1-AAA", "Tank", PLAYER_FLAG,
+        "Player-1-BBB", 6673, "", now));
+    engine.handle_event(make_event("SPELL_ABSORBED", "Player-1-AAA", "Tank", PLAYER_FLAG,
+        "Creature-0-0-0-0-999-0", 6552, "", now));
+    engine.handle_event(make_event("SPELL_CAST_SUCCESS", "Creature-0-0-0-0-216293-ABC", "Mob",
+        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
 
-    auto id_ev = make_event("SPELL_CAST_SUCCESS", "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now);
-    engine.handle_event(id_ev);
+    std::string callout;
+    engine.set_shotcall_callback([&](const EngineMessage& message) { callout = message.text; });
+    engine.dispatch_due(now + ch::milliseconds { 3500 });
 
-    // SPELL_DAMAGE is ignorable
-    auto dmg_ev = make_event("SPELL_DAMAGE", "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 6552, "", now);
-    engine.handle_event(dmg_ev);
+    EXPECT_EQ(callout, "Tank kick AoE Barrage soon");
 }
 
 // ==================== Death / Rez ====================
