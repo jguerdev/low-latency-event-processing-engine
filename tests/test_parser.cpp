@@ -65,9 +65,9 @@ TEST(Parser, StandardSpellCastSuccess)
     const auto event = parse_line(line);
     ASSERT_TRUE(event.has_value());
     EXPECT_EQ(event->type, EventType::SpellCastSuccess);
-    EXPECT_EQ(event->name, "Healbot");
-    EXPECT_EQ(event->source_id, "Player-1-ABC");
-    EXPECT_EQ(event->target_id, "Creature-0-0-0-0-216293-0");
+    EXPECT_EQ(event->source_name, "Healbot");
+    EXPECT_EQ(event->source_guid, "Player-1-ABC");
+    EXPECT_EQ(event->target_guid, "Creature-0-0-0-0-216293-0");
     EXPECT_EQ(event->source_flags, 0x511U);
     EXPECT_EQ(event->spell_id, 6673);
 }
@@ -99,7 +99,7 @@ TEST(Parser, NameWithRealm_StripsRealm)
 
     const auto event = parse_line(line);
     ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->name, "Healbot");
+    EXPECT_EQ(event->source_name, "Healbot");
 }
 
 TEST(Parser, NameWithoutRealm)
@@ -109,7 +109,7 @@ TEST(Parser, NameWithoutRealm)
 
     const auto event = parse_line(line);
     ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->name, "Soloname");
+    EXPECT_EQ(event->source_name, "Soloname");
 }
 
 TEST(Parser, QuotedCommaInName_KeepsLaterFieldsAligned)
@@ -119,9 +119,9 @@ TEST(Parser, QuotedCommaInName_KeepsLaterFieldsAligned)
 
     const auto event = parse_line(line);
     ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->name, "Smith, Agent");
+    EXPECT_EQ(event->source_name, "Smith, Agent");
     EXPECT_EQ(event->source_flags, 0x511U);
-    EXPECT_EQ(event->target_id, "Player-1-DEF");
+    EXPECT_EQ(event->target_guid, "Player-1-DEF");
     EXPECT_EQ(event->spell_id, 12345);
 }
 
@@ -132,7 +132,7 @@ TEST(Parser, DoubledQuoteInName_IsUnescaped)
 
     const auto event = parse_line(line);
     ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->name, "Bob \"The\" Builder");
+    EXPECT_EQ(event->source_name, "Bob \"The\" Builder");
 }
 
 TEST(Parser, EmptyLine_ReturnsNullopt)
@@ -164,7 +164,7 @@ TEST(Parser, UnitDiedCreatureRecord_HasTenFields)
     const auto event = parse_line(CREATURE_DEATH_LINE);
     ASSERT_TRUE(event.has_value());
     EXPECT_EQ(event->type, EventType::UnitDied);
-    EXPECT_EQ(event->target_id, "Creature-0-4218-2661-9671-217126-0001CDF1A1");
+    EXPECT_EQ(event->target_guid, "Creature-0-4218-2661-9671-217126-0001CDF1A1");
     EXPECT_EQ(event->spell_id, 0);
 }
 
@@ -173,7 +173,7 @@ TEST(Parser, UnitDiedPlayerRecord_HasTenFields)
     const auto event = parse_line(PLAYER_DEATH_LINE);
     ASSERT_TRUE(event.has_value());
     EXPECT_EQ(event->type, EventType::UnitDied);
-    EXPECT_EQ(event->target_id, "Player-11-0E99A7E4");
+    EXPECT_EQ(event->target_guid, "Player-11-0E99A7E4");
     EXPECT_EQ(event->target_name, "Lilrawb");
 }
 
@@ -182,7 +182,7 @@ TEST(Parser, SpellCastStart_463218)
     const auto event = parse_line(SPELL_CAST_START_LINE);
     ASSERT_TRUE(event.has_value());
     EXPECT_EQ(event->type, EventType::SpellCastStart);
-    EXPECT_EQ(event->name, "Hired Muscle");
+    EXPECT_EQ(event->source_name, "Hired Muscle");
     EXPECT_EQ(event->npc_id, "210269");
     EXPECT_EQ(event->spell_id, 463218);
 }
@@ -266,8 +266,8 @@ TEST(Parser, CombatantInfo_AnchorExtractsSpec)
     const auto event = parse_line(COMBATANT_INFO_LINE);
     ASSERT_TRUE(event.has_value());
     EXPECT_EQ(event->type, EventType::CombatantInfo);
-    EXPECT_EQ(event->source_id, "Player-3676-0CD71E8D");
-    EXPECT_EQ(event->name, "");
+    EXPECT_EQ(event->source_guid, "Player-3676-0CD71E8D");
+    EXPECT_EQ(event->source_name, "");
     EXPECT_EQ(event->spec_id, 65);
 }
 

@@ -67,7 +67,7 @@ int main(int argc, char* argv[])
         for (const auto& line : lines) {
             if (const auto event = parse_line(line)) {
                 engine.handle_event(*event);
-                callouts += engine.dispatch_due(event->time_stamp);
+                callouts += engine.dispatch_due(event->timestamp);
             }
         }
     });

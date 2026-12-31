@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -13,7 +14,11 @@ namespace ch = std::chrono;
 
 namespace {
 
-// Strips a trailing carriage return and parses one line, feeding the engine.
+constexpr std::string_view log_name_marker = "WoWCombatLog";
+constexpr auto rotation_check_interval     = ch::seconds { 2 };
+constexpr auto new_line_poll_interval      = ch::milliseconds { 250 };
+
+// Parses one line, without its trailing carriage return, and passes it to the engine.
 void handle_log_line(std::string& line, ShotCallEngine& engine)
 {
     if (line.ends_with('\r')) {
@@ -42,7 +47,7 @@ bool switch_to_newer_log(
     return true;
 }
 
-} // namespace
+}
 
 std::string select_latest_log(const std::string& directory, const std::string& current_path)
 {
@@ -60,7 +65,7 @@ std::string select_latest_log(const std::string& directory, const std::string& c
         }
 
         const std::string filename = entry.path().filename().string();
-        if (!filename.contains("WoWCombatLog")) {
+        if (!filename.contains(log_name_marker)) {
             continue;
         }
 
@@ -131,13 +136,13 @@ void monitor_file(const std::string& directory, const std::string& initial_file,
         }
 
         const auto now = ch::steady_clock::now();
-        if (now - last_rotation_check >= ch::seconds { 2 }) {
+        if (now - last_rotation_check >= rotation_check_interval) {
             last_rotation_check = now;
             if (switch_to_newer_log(directory, current_file, log_file)) {
                 continue;
             }
         }
 
-        std::this_thread::sleep_for(ch::milliseconds { 250 });
+        std::this_thread::sleep_for(new_line_poll_interval);
     }
 }

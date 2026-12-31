@@ -27,6 +27,7 @@ struct Spec {
 };
 
 inline constexpr std::span<const int> any_spec;
+inline constexpr int unknown_spec_id = 0;
 
 struct PlayerAbility {
     int id;
@@ -50,7 +51,7 @@ enum class Mechanic : std::uint8_t { Kick,
 
 struct EnemySpellProfile {
     std::string_view dungeon;
-    std::string_view enemy_id;
+    std::string_view npc_id;
     int spell_id;
     std::string_view spell_name;
     std::chrono::milliseconds first_cast;
@@ -279,10 +280,10 @@ constexpr std::string_view get_class_from_spell(int spell_id)
     return "";
 }
 
-// True when a player's spec can use an ability; a spec ID of 0 means unknown and allows any.
+// True when a player's spec can use an ability. An unknown spec can use any.
 constexpr bool can_use(const PlayerAbility& ability, int spec_id)
 {
-    return spec_id == 0 || ability.required_specs.empty()
+    return spec_id == unknown_spec_id || ability.required_specs.empty()
         || std::ranges::contains(ability.required_specs, spec_id);
 }
 
@@ -291,12 +292,12 @@ constexpr bool is_battle_rez(int spell_id)
     return find_by_id(battle_rezzes, spell_id) != nullptr;
 }
 
-constexpr bool is_tracked_enemy(std::string_view enemy_id)
+constexpr bool is_tracked_enemy(std::string_view npc_id)
 {
-    return std::ranges::contains(enemy_data, enemy_id, &EnemySpellProfile::enemy_id);
+    return std::ranges::contains(enemy_data, npc_id, &EnemySpellProfile::npc_id);
 }
 
-// Returns the delivery protocol name for a mechanic.
+// Returns the name the delivery protocol uses for a mechanic.
 constexpr std::string_view get_mechanic_name(Mechanic mechanic)
 {
     switch (mechanic) {
@@ -316,6 +317,6 @@ constexpr std::string_view get_mechanic_name(Mechanic mechanic)
     return "awareness";
 }
 
-} // namespace Constants
+}
 
-#endif // SHOTCALLERENGINEWOW_CONSTANTS_H
+#endif

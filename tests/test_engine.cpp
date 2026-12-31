@@ -10,17 +10,17 @@
 namespace ch = std::chrono;
 
 // Helper: build a CombatEvent struct directly (bypasses parser).
-CombatEvent make_event(EventType type, const std::string& source_id,
+CombatEvent make_event(EventType type, const std::string& source_guid,
     const std::string& name, std::uint32_t source_flags,
-    const std::string& target_id, int spell_id, const std::string& npc_id = "",
+    const std::string& target_guid, int spell_id, const std::string& npc_id = "",
     ch::system_clock::time_point ts = ch::system_clock::now())
 {
     CombatEvent ev { };
-    ev.time_stamp   = ts;
+    ev.timestamp    = ts;
     ev.type         = type;
-    ev.name         = name;
-    ev.source_id    = source_id;
-    ev.target_id    = target_id;
+    ev.source_name  = name;
+    ev.source_guid  = source_guid;
+    ev.target_guid  = target_guid;
     ev.source_flags = source_flags;
     ev.spell_id     = spell_id;
     ev.npc_id       = npc_id;
@@ -34,7 +34,7 @@ constexpr std::uint32_t ENEMY_FLAG  = 0xa48;
 CombatEvent make_challenge_start(ch::system_clock::time_point ts)
 {
     CombatEvent event;
-    event.time_stamp     = ts;
+    event.timestamp      = ts;
     event.type           = EventType::ChallengeModeStart;
     event.instance_id    = 2661;
     event.keystone_level = 13;
@@ -44,7 +44,7 @@ CombatEvent make_challenge_start(ch::system_clock::time_point ts)
 CombatEvent make_encounter_start(int group_size, ch::system_clock::time_point ts)
 {
     CombatEvent event;
-    event.time_stamp   = ts;
+    event.timestamp    = ts;
     event.type         = EventType::EncounterStart;
     event.encounter_id = 2900;
     event.group_size   = group_size;
@@ -56,10 +56,10 @@ CombatEvent make_combatant_info(
     const std::string& guid, int spec_id, ch::system_clock::time_point ts)
 {
     CombatEvent event;
-    event.time_stamp = ts;
-    event.type       = EventType::CombatantInfo;
-    event.source_id  = guid;
-    event.spec_id    = spec_id;
+    event.timestamp   = ts;
+    event.type        = EventType::CombatantInfo;
+    event.source_guid = guid;
+    event.spec_id     = spec_id;
     return event;
 }
 
