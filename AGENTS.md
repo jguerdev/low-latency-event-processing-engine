@@ -151,11 +151,15 @@ Rules:
 
 ### Comments
 
-- One concise doc comment per function/type explaining what it does and any
-  non-obvious constraint (for example "caller must hold `mtx_`").
-- No comments that restate code, no commented-out code, no TODOs.
-- Inline comments only for non-obvious rationale: bit flags, protocol formats,
-  timing models, concurrency boundaries, and game-data semantics.
+- The only comments allowed in C++ and Python are doc comments directly above a function,
+  class, or struct (docstrings in Python). No inline or trailing comments, comments on
+  fields, constants, or files, section dividers, or closing-namespace comments.
+- Put non-obvious rationale (concurrency, timing, protocol formats, game-data semantics) in
+  a name or in the doc comment of the enclosing function or type.
+- Keep doc comments concise: what it does and any non-obvious constraint (for example
+  "caller must hold `mtx_`"). Skip them where the name says it all.
+- Functional directives such as shebangs, `noqa`, and `NOLINT` are allowed.
+- No commented-out code and no TODOs.
 
 ### Python
 
@@ -174,7 +178,7 @@ Rules:
   accept a "now" value so tests advance a fake clock.
 - Prefer literal lines captured from real combat logs (inline literals or
   `sample_logs/combat_log_sample.txt`). If a synthetic line is unavoidable, the test
-  name or comment must say why.
+  name or its doc comment must say why.
 - Python tests use `pytest` and must run without Discord credentials or a Piper voice.
 - A bug fix starts with a regression test that reproduces the bug before the fix.
 

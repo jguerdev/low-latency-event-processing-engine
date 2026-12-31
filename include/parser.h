@@ -32,13 +32,14 @@ enum class EventType : std::uint8_t {
     ZoneChange,
 };
 
+// One parsed log line. Fields the event type doesn't carry keep their defaults.
 struct CombatEvent {
-    TimePoint time_stamp;
+    TimePoint timestamp;
     EventType type = EventType::Other;
-    std::string name;
+    std::string source_name;
     std::string target_name;
-    std::string source_id;
-    std::string target_id;
+    std::string source_guid;
+    std::string target_guid;
     std::string npc_id;
     std::uint32_t source_flags = 0;
     int spell_id               = 0;
@@ -52,10 +53,11 @@ struct CombatEvent {
 };
 
 // Parses "M/D/YYYY H:MM:SS.mmm±H[.5]" as a UTC system_clock time point.
-// Returns nullopt when the timestamp or its offset is malformed.
+// Returns nullopt when it is malformed or outside 1970-2261, the years a nanosecond
+// time point can hold.
 std::optional<TimePoint> parse_timestamp(std::string_view timestamp);
 
 // Parses one combat-log line. Returns nullopt for empty or malformed input.
 std::optional<CombatEvent> parse_line(std::string_view line);
 
-#endif // SHOTCALLERCPP_PARSER_H
+#endif

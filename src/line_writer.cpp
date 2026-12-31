@@ -17,7 +17,7 @@ const char* origin_name(CallOrigin origin)
     return origin == CallOrigin::Resync ? "resync" : "prediction";
 }
 
-} // namespace
+}
 
 std::string open_output_file(std::ofstream& file)
 {
@@ -25,11 +25,11 @@ std::string open_output_file(std::ofstream& file)
     fs::create_directories("output");
 
     const std::time_t now = std::time(nullptr);
-    std::tm tm { };
-    localtime_r(&now, &tm);
-    std::ostringstream oss;
-    oss << "output/" << std::put_time(&tm, "%Y-%m-%d_%H-%M-%S") << ".txt";
-    std::string path = oss.str();
+    std::tm local_time { };
+    localtime_r(&now, &local_time);
+    std::ostringstream path_builder;
+    path_builder << "output/" << std::put_time(&local_time, "%Y-%m-%d_%H-%M-%S") << ".txt";
+    std::string path = path_builder.str();
 
     file.open(path);
     if (!file.is_open()) {

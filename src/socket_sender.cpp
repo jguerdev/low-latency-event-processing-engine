@@ -16,15 +16,12 @@
 
 namespace {
 
-// How long to wait for the bot to accept a connection or drain a send.
-constexpr int socket_timeout_ms = 100;
-
-// Minimum spacing between "bot unreachable" warnings.
-constexpr auto warning_interval = std::chrono::seconds { 10 };
+constexpr int socket_timeout_ms             = 100;
+constexpr auto unreachable_warning_interval = std::chrono::seconds { 10 };
 
 bool wait_until_writable(int fd)
 {
-    pollfd writable { fd, POLLOUT, 0 };
+    pollfd writable = { fd, POLLOUT, 0 };
     return poll(&writable, 1, socket_timeout_ms) > 0;
 }
 
@@ -44,7 +41,7 @@ bool connect_to(int fd, const sockaddr_in& address)
     return socket_error == 0;
 }
 
-// Sends the whole frame, waiting briefly for the socket to drain when needed.
+// Sends the whole frame, waiting up to the timeout whenever the send buffer is full.
 bool send_all(int fd, std::string_view frame)
 {
     std::size_t sent = 0;
@@ -68,7 +65,7 @@ bool send_all(int fd, std::string_view frame)
     return true;
 }
 
-} // namespace
+}
 
 MessageCallback make_socket_sender(const std::string& host, int port)
 {
@@ -88,7 +85,7 @@ MessageCallback make_socket_sender(const std::string& host, int port)
         close(fd);
 
         const auto now = std::chrono::system_clock::now();
-        if (!delivered && now - last_warning >= warning_interval) {
+        if (!delivered && now - last_warning >= unreachable_warning_interval) {
             std::cerr << "Discord bot unreachable at " << host << ":" << port
                       << "; dropping messages." << std::endl;
             last_warning = now;

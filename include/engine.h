@@ -27,6 +27,8 @@ struct AbilityState {
     TimePoint on_cooldown_until;
 };
 
+// schedule_generation goes up each time the ability is rescheduled, so calls queued with
+// an older one are stale.
 struct EnemyAbility {
     const Constants::EnemySpellProfile* profile = nullptr;
     std::uint64_t schedule_generation           = 0;
@@ -35,6 +37,7 @@ struct EnemyAbility {
 enum class CallOrigin : std::uint8_t { Prediction,
     Resync };
 
+// A queued call; it is valid while its schedule_generation matches the ability's.
 struct ScheduledShotCall {
     std::string enemy_guid;
     const Constants::EnemySpellProfile* profile = nullptr;
@@ -43,6 +46,7 @@ struct ScheduledShotCall {
     CallOrigin origin                 = CallOrigin::Prediction;
 };
 
+// The player asked to handle a call; player_name is empty until an event reveals it.
 struct Assignment {
     std::string player_guid;
     std::string player_name;
@@ -53,6 +57,7 @@ struct Assignment {
 enum class MessageType : std::uint8_t { ShotCall,
     PartyStatus };
 
+// One callout or status update. A party status sets only type, text, and call_id.
 struct EngineMessage {
     MessageType type = MessageType::ShotCall;
     std::string text;
@@ -67,6 +72,7 @@ struct EngineMessage {
 
 using MessageCallback = std::function<void(const EngineMessage&)>;
 
+// Everything known about a player, kept between runs; spec_id is 0 while unknown.
 struct Player {
     std::string name;
     std::string_view class_name;
@@ -77,6 +83,7 @@ struct Player {
     TimePoint last_seen;
 };
 
+// expected is the recorded roster size, or a full party while roster_known is false.
 struct PartyStatus {
     int identified        = 0;
     int expected          = 0;
@@ -90,13 +97,16 @@ struct PartyStatus {
 // party_status_interval is clamped to 20-30 seconds; strict_party_size reports
 // boundaries with fewer than five players instead of pausing.
 struct EngineOptions {
-    std::chrono::milliseconds call_lead { 2500 };
-    std::chrono::milliseconds late_grace { 1000 };
-    std::chrono::milliseconds reservation_window { 3000 };
-    std::chrono::milliseconds party_status_interval { 25000 };
-    bool strict_party_size = false;
+    std::chrono::milliseconds call_lead             = std::chrono::milliseconds { 2500 };
+    std::chrono::milliseconds late_grace            = std::chrono::milliseconds { 1000 };
+    std::chrono::milliseconds reservation_window    = std::chrono::milliseconds { 3000 };
+    std::chrono::milliseconds party_status_interval = std::chrono::milliseconds { 25000 };
+    bool strict_party_size                          = false;
 };
 
+// Tracks players and enemies, predicts enemy casts, and assigns players to them. Every
+// public method except set_shotcall_callback is thread-safe. Callers of a method ending
+// in _locked must hold mtx_.
 class ShotCallEngine {
 public:
     explicit ShotCallEngine(EngineOptions options = { });
@@ -142,7 +152,7 @@ private:
     Player* find_or_identify_player_locked(const CombatEvent& event);
     void learn_player_name_locked(const std::string& guid, std::string_view name);
     // Returns a living player and the earliest-ready ability for the call, or
-    // nullopt if none is available. The player's name may be empty.
+    // nullopt if none is available.
     std::optional<Assignment> find_available_locked(
         std::map<int, AbilityState> Player::* abilities, TimePoint call_time) const;
     // Picks a player for a kick or stop and keeps their ability reserved for it.
@@ -170,19 +180,19 @@ private:
     MessageCallback shotcall_callback_;
 
     mutable std::mutex mtx_;
-    std::condition_variable_any wakeup_;
-    std::uint64_t queue_revision_ = 0;
-    std::uint64_t next_call_id_   = 1;
+    std::condition_variable_any schedule_changed_;
+    std::uint64_t schedule_revision_ = 0;
+    std::uint64_t next_call_id_      = 1;
     std::optional<TimePoint> party_status_since_;
     bool strict_party_violation_ = false;
-    std::map<std::string, Player> roster_;
-    std::map<std::string, std::vector<EnemyAbility>> enemy_roster_;
-    std::set<std::string> dead_enemies_;
-    std::set<std::string> run_roster_;
-    std::multimap<TimePoint, ScheduledShotCall> shot_call_queue_;
+    std::map<std::string, Player> players_;
+    std::map<std::string, std::vector<EnemyAbility>> tracked_enemies_;
+    std::set<std::string> dead_enemy_guids_;
+    std::set<std::string> run_roster_guids_;
+    std::multimap<TimePoint, ScheduledShotCall> scheduled_calls_;
     bool challenge_active_      = false;
     bool encounter_active_      = false;
-    bool party_size_ok_         = true;
+    bool party_size_valid_      = true;
     bool roster_snapshot_known_ = false;
     std::optional<TimePoint> pending_snapshot_since_;
     bool advanced_logging_ = false;
@@ -190,4 +200,4 @@ private:
     int current_zone_id_ = 0;
 };
 
-#endif // SHOTCALLERCPP_ENGINE_H
+#endif

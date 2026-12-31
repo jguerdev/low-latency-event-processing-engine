@@ -1,6 +1,3 @@
-// Entry point. Resolves the combat log, then tail-follows it while the
-// scheduler runs on a background thread until a stop signal arrives.
-
 #include <csignal>
 #include <fstream>
 #include <iostream>
@@ -14,7 +11,9 @@
 
 namespace {
 
-// Set by the SIGINT/SIGTERM handler and polled by monitor_file.
+constexpr int exit_strict_party_violation = 2;
+
+// Makes monitor_file return.
 void handle_stop_signal(int)
 {
     stop_requested = 1;
@@ -26,8 +25,11 @@ void print_usage(const char* program)
               << std::endl;
 }
 
-} // namespace
+}
 
+// Follows the newest combat log while the scheduler runs on a background thread, until
+// a stop signal arrives. The log is resolved before the thread starts, so a missing file
+// exits right away.
 int main(int argc, char* argv[])
 {
     std::string logs_directory;
@@ -53,15 +55,13 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    // Resolve the log before starting any thread, so a missing file cannot
-    // leave a joinable scheduler behind.
     const std::string combat_log_file = get_latest_combat_log(logs_directory);
     if (combat_log_file.empty()) {
         return 1;
     }
 
     std::ofstream output_file;
-    std::string output_path = open_output_file(output_file);
+    const std::string output_path = open_output_file(output_file);
     if (!output_file.is_open()) {
         return 1;
     }
@@ -88,7 +88,7 @@ int main(int argc, char* argv[])
     shotcall_thread.request_stop();
     if (engine.strict_party_violation()) {
         std::cerr << "Fewer than 5 players identified; exiting." << std::endl;
-        return 2;
+        return exit_strict_party_violation;
     }
     return 0;
 }

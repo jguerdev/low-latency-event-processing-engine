@@ -12,6 +12,8 @@ namespace {
 // Escapes a string for use inside a JSON double-quoted value.
 std::string escape_json(std::string_view text)
 {
+    constexpr unsigned char first_printable = 0x20;
+
     std::string escaped;
     escaped.reserve(text.size());
     for (const char character : text) {
@@ -38,7 +40,7 @@ std::string escape_json(std::string_view text)
             escaped += "\\t";
             break;
         default:
-            if (static_cast<unsigned char>(character) < 0x20) {
+            if (static_cast<unsigned char>(character) < first_printable) {
                 escaped += std::format("\\u{:04x}", static_cast<unsigned char>(character));
             } else {
                 escaped += character;
@@ -48,7 +50,7 @@ std::string escape_json(std::string_view text)
     return escaped;
 }
 
-} // namespace
+}
 
 std::string serialize_message(const EngineMessage& message)
 {

@@ -12,8 +12,10 @@ namespace ch = std::chrono;
 
 namespace {
 
-constexpr int full_party_size = 5;
-constexpr ch::milliseconds roster_snapshot_window { 500 };
+constexpr int full_party_size            = 5;
+constexpr auto roster_snapshot_window    = ch::milliseconds { 500 };
+constexpr auto min_party_status_interval = ch::seconds { 20 };
+constexpr auto max_party_status_interval = ch::seconds { 30 };
 
 // True when the source is a player affiliated with the logging player or their party.
 bool is_cast_by_party_member(const CombatEvent& event)
@@ -25,7 +27,7 @@ bool is_cast_by_party_member(const CombatEvent& event)
         && (event.source_flags & (affiliation_mine | affiliation_party)) != 0;
 }
 
-// Enemy events that can start a timeline; auras and idle casts do not engage.
+// True for enemy events that show combat has started; auras and idle casts don't.
 bool is_hostile_action(EventType type)
 {
     switch (type) {
@@ -76,7 +78,7 @@ AbilityState* find_ability(Player& player, int spell_id)
     return nullptr;
 }
 
-// Builds the spoken text for one dispatched call; all templates live here.
+// Builds the spoken text for one call.
 std::string format_spoken_call(
     const Constants::EnemySpellProfile& profile, const std::optional<Assignment>& assignment)
 {
@@ -103,15 +105,15 @@ std::string format_spoken_call(
     return callout;
 }
 
-// Limits how often party status messages repeat to every 20-30 seconds.
+// Keeps the party status interval within its allowed range.
 EngineOptions clamp_status_interval(EngineOptions options)
 {
-    options.party_status_interval = std::clamp(
-        options.party_status_interval, ch::milliseconds { 20000 }, ch::milliseconds { 30000 });
+    options.party_status_interval = std::clamp<ch::milliseconds>(
+        options.party_status_interval, min_party_status_interval, max_party_status_interval);
     return options;
 }
 
-} // namespace
+}
 
 ShotCallEngine::ShotCallEngine(EngineOptions options)
     : options_ { clamp_status_interval(options) }
@@ -121,8 +123,8 @@ ShotCallEngine::ShotCallEngine(EngineOptions options)
 void ShotCallEngine::handle_event(const CombatEvent& event)
 {
     const std::scoped_lock lock { mtx_ };
-    learn_player_name_locked(event.source_id, event.name);
-    learn_player_name_locked(event.target_id, event.target_name);
+    learn_player_name_locked(event.source_guid, event.source_name);
+    learn_player_name_locked(event.target_guid, event.target_name);
 
     if (event.type == EventType::CombatantInfo) {
         handle_combatant_info_locked(event);
@@ -131,7 +133,7 @@ void ShotCallEngine::handle_event(const CombatEvent& event)
     finalize_roster_snapshot_locked();
 
     if (event.type == EventType::UnitDied || event.type == EventType::UnitDestroyed) {
-        handle_death_locked(event.target_id);
+        handle_death_locked(event.target_guid);
         return;
     }
     if (handle_boundary_event_locked(event)) {
@@ -140,7 +142,7 @@ void ShotCallEngine::handle_event(const CombatEvent& event)
     }
 
     if (event.type == EventType::SpellInterrupt) {
-        resync_ability_locked(event.target_id, event.interrupted_spell_id, event.time_stamp);
+        resync_ability_locked(event.target_guid, event.interrupted_spell_id, event.timestamp);
     }
     if (is_cast_by_party_member(event)) {
         handle_player_event_locked(event);
@@ -153,7 +155,7 @@ bool ShotCallEngine::handle_boundary_event_locked(const CombatEvent& event)
 {
     switch (event.type) {
     case EventType::ChallengeModeStart:
-        start_challenge_locked(event.time_stamp);
+        start_challenge_locked(event.timestamp);
         return true;
     case EventType::ChallengeModeEnd:
         if (challenge_active_) {
@@ -182,7 +184,7 @@ void ShotCallEngine::start_challenge_locked(TimePoint now)
     clear_enemies_locked();
     challenge_active_   = true;
     run_started_at_     = now;
-    party_size_ok_      = true;
+    party_size_valid_   = true;
     party_status_since_ = now;
     begin_roster_snapshot_locked(now);
 }
@@ -190,11 +192,11 @@ void ShotCallEngine::start_challenge_locked(TimePoint now)
 void ShotCallEngine::start_encounter_locked(const CombatEvent& event)
 {
     encounter_active_   = true;
-    party_status_since_ = event.time_stamp;
-    begin_roster_snapshot_locked(event.time_stamp);
+    party_status_since_ = event.timestamp;
+    begin_roster_snapshot_locked(event.timestamp);
 
-    party_size_ok_ = event.group_size == full_party_size;
-    if (party_size_ok_) {
+    party_size_valid_ = event.group_size == full_party_size;
+    if (party_size_valid_) {
         return;
     }
     if (options_.strict_party_size && event.group_size < full_party_size) {
@@ -218,16 +220,16 @@ void ShotCallEngine::end_run_locked()
     clear_enemies_locked();
     challenge_active_ = false;
     encounter_active_ = false;
-    party_size_ok_    = true;
+    party_size_valid_ = true;
     party_status_since_.reset();
     reset_roster_snapshot_locked();
 }
 
 void ShotCallEngine::clear_enemies_locked()
 {
-    enemy_roster_.clear();
-    dead_enemies_.clear();
-    shot_call_queue_.clear();
+    tracked_enemies_.clear();
+    dead_enemy_guids_.clear();
+    scheduled_calls_.clear();
 }
 
 void ShotCallEngine::begin_roster_snapshot_locked(TimePoint started_at)
@@ -238,7 +240,7 @@ void ShotCallEngine::begin_roster_snapshot_locked(TimePoint started_at)
 
 void ShotCallEngine::reset_roster_snapshot_locked()
 {
-    run_roster_.clear();
+    run_roster_guids_.clear();
     roster_snapshot_known_ = false;
     pending_snapshot_since_.reset();
 }
@@ -250,8 +252,8 @@ void ShotCallEngine::finalize_roster_snapshot_locked()
     }
 
     pending_snapshot_since_.reset();
-    roster_snapshot_known_ = !run_roster_.empty();
-    if (roster_snapshot_known_ && options_.strict_party_size && run_roster_.size() < full_party_size) {
+    roster_snapshot_known_ = !run_roster_guids_.empty();
+    if (roster_snapshot_known_ && options_.strict_party_size && run_roster_guids_.size() < full_party_size) {
         strict_party_violation_ = true;
     }
 }
@@ -265,19 +267,19 @@ bool ShotCallEngine::player_in_current_run_locked(
     const std::string& guid, const Player& player) const
 {
     if (roster_snapshot_known_) {
-        return run_roster_.contains(guid);
+        return run_roster_guids_.contains(guid);
     }
     return player.last_seen >= run_started_at_;
 }
 
 void ShotCallEngine::handle_death_locked(const std::string& guid)
 {
-    if (const auto player = roster_.find(guid); player != roster_.end()) {
+    if (const auto player = players_.find(guid); player != players_.end()) {
         player->second.is_alive = false;
         return;
     }
-    dead_enemies_.insert(guid);
-    if (enemy_roster_.erase(guid) > 0) {
+    dead_enemy_guids_.insert(guid);
+    if (tracked_enemies_.erase(guid) > 0) {
         wake_scheduler_locked();
     }
 }
@@ -288,17 +290,17 @@ void ShotCallEngine::handle_player_event_locked(const CombatEvent& event)
     if (player == nullptr) {
         return;
     }
-    player->last_seen = event.time_stamp;
+    player->last_seen = event.timestamp;
 
     if (event.type != EventType::SpellCastSuccess) {
         return;
     }
     if (Constants::is_battle_rez(event.spell_id)) {
-        if (const auto target = roster_.find(event.target_id); target != roster_.end()) {
+        if (const auto target = players_.find(event.target_guid); target != players_.end()) {
             target->second.is_alive = true;
         }
     } else if (auto* state = find_ability(*player, event.spell_id)) {
-        state->on_cooldown_until = event.time_stamp + state->ability->cooldown;
+        state->on_cooldown_until = event.timestamp + state->ability->cooldown;
     }
 }
 
@@ -308,24 +310,24 @@ void ShotCallEngine::handle_enemy_event_locked(const CombatEvent& event)
         return;
     }
 
-    if (!enemy_roster_.contains(event.source_id)) {
+    if (!tracked_enemies_.contains(event.source_guid)) {
         track_enemy_locked(event);
     } else if (event.type == EventType::SpellCastStart
         || event.type == EventType::SpellCastSuccess) {
-        resync_ability_locked(event.source_id, event.spell_id, event.time_stamp);
+        resync_ability_locked(event.source_guid, event.spell_id, event.timestamp);
     }
 }
 
 void ShotCallEngine::handle_combatant_info_locked(const CombatEvent& event)
 {
-    if (event.source_id.empty()) {
+    if (event.source_guid.empty()) {
         return;
     }
 
     if (in_active_run_locked()) {
-        run_roster_.insert(event.source_id);
+        run_roster_guids_.insert(event.source_guid);
         if (pending_snapshot_since_) {
-            pending_snapshot_since_ = event.time_stamp;
+            pending_snapshot_since_ = event.timestamp;
         }
     }
 
@@ -334,17 +336,17 @@ void ShotCallEngine::handle_combatant_info_locked(const CombatEvent& event)
         return;
     }
 
-    Player& player = roster_[event.source_id];
+    Player& player = players_[event.source_guid];
     if (player.class_name != spec->class_name) {
         assign_class(player, spec->class_name);
     }
     player.spec_id   = event.spec_id;
-    player.last_seen = event.time_stamp;
+    player.last_seen = event.timestamp;
 }
 
 Player* ShotCallEngine::find_or_identify_player_locked(const CombatEvent& event)
 {
-    if (const auto known = roster_.find(event.source_id); known != roster_.end()) {
+    if (const auto known = players_.find(event.source_guid); known != players_.end()) {
         return &known->second;
     }
 
@@ -353,8 +355,8 @@ Player* ShotCallEngine::find_or_identify_player_locked(const CombatEvent& event)
         return nullptr;
     }
 
-    Player& player = roster_[event.source_id];
-    player.name    = event.name;
+    Player& player = players_[event.source_guid];
+    player.name    = event.source_name;
     assign_class(player, class_name);
     return &player;
 }
@@ -364,31 +366,31 @@ void ShotCallEngine::learn_player_name_locked(const std::string& guid, std::stri
     if (guid.empty() || name.empty()) {
         return;
     }
-    if (const auto player = roster_.find(guid);
-        player != roster_.end() && player->second.name.empty()) {
+    if (const auto player = players_.find(guid);
+        player != players_.end() && player->second.name.empty()) {
         player->second.name = name;
     }
 }
 
 void ShotCallEngine::track_enemy_locked(const CombatEvent& event)
 {
-    if (dead_enemies_.contains(event.source_id) || !Constants::is_tracked_enemy(event.npc_id)) {
+    if (dead_enemy_guids_.contains(event.source_guid) || !Constants::is_tracked_enemy(event.npc_id)) {
         return;
     }
 
-    auto& abilities = enemy_roster_[event.source_id];
+    auto& abilities = tracked_enemies_[event.source_guid];
     for (const auto& profile : Constants::enemy_data) {
-        if (profile.enemy_id == event.npc_id) {
-            schedule_ability_locked(event.source_id, abilities.emplace_back(&profile),
-                event.time_stamp + profile.first_cast, CallOrigin::Prediction);
+        if (profile.npc_id == event.npc_id) {
+            schedule_ability_locked(event.source_guid, abilities.emplace_back(&profile),
+                event.timestamp + profile.first_cast, CallOrigin::Prediction);
         }
     }
 }
 
 EnemyAbility* ShotCallEngine::find_enemy_ability_locked(const std::string& enemy_guid, int spell_id)
 {
-    const auto enemy = enemy_roster_.find(enemy_guid);
-    if (enemy == enemy_roster_.end()) {
+    const auto enemy = tracked_enemies_.find(enemy_guid);
+    if (enemy == tracked_enemies_.end()) {
         return nullptr;
     }
     const auto ability = std::ranges::find(enemy->second, spell_id,
@@ -409,7 +411,7 @@ void ShotCallEngine::schedule_ability_locked(
     const std::string& enemy_guid, EnemyAbility& ability, TimePoint due, CallOrigin origin)
 {
     ++ability.schedule_generation;
-    shot_call_queue_.emplace(due,
+    scheduled_calls_.emplace(due,
         ScheduledShotCall { enemy_guid, ability.profile, due, ability.schedule_generation, origin });
     wake_scheduler_locked();
 }
@@ -424,16 +426,16 @@ EnemyAbility* ShotCallEngine::find_scheduled_ability_locked(const ScheduledShotC
 
 void ShotCallEngine::wake_scheduler_locked()
 {
-    ++queue_revision_;
-    wakeup_.notify_all();
+    ++schedule_revision_;
+    schedule_changed_.notify_all();
 }
 
 std::optional<TimePoint> ShotCallEngine::next_actionable_time_locked() const
 {
-    if (!party_size_ok_ || shot_call_queue_.empty()) {
+    if (!party_size_valid_ || scheduled_calls_.empty()) {
         return std::nullopt;
     }
-    return shot_call_queue_.begin()->first - options_.call_lead;
+    return scheduled_calls_.begin()->first - options_.call_lead;
 }
 
 std::optional<Assignment> ShotCallEngine::find_available_locked(
@@ -441,7 +443,7 @@ std::optional<Assignment> ShotCallEngine::find_available_locked(
 {
     std::optional<Assignment> best;
     TimePoint best_ready;
-    for (const auto& [guid, player] : roster_) {
+    for (const auto& [guid, player] : players_) {
         if (!player.is_alive || !player_in_current_run_locked(guid, player)) {
             continue;
         }
@@ -471,7 +473,7 @@ std::optional<Assignment> ShotCallEngine::assign_player_locked(const ScheduledSh
 
     if (assignment) {
         AbilityState& state
-            = *find_ability(roster_.at(assignment->player_guid), assignment->spell_id);
+            = *find_ability(players_.at(assignment->player_guid), assignment->spell_id);
         state.on_cooldown_until
             = call.due + std::min<ch::milliseconds>(options_.reservation_window, state.ability->cooldown);
     }
@@ -497,12 +499,12 @@ bool ShotCallEngine::strict_party_violation() const
 
 PartyStatus ShotCallEngine::party_status_locked() const
 {
-    const auto identified = std::ranges::count_if(roster_, [this](const auto& entry) {
+    const auto identified = std::ranges::count_if(players_, [this](const auto& entry) {
         return player_in_current_run_locked(entry.first, entry.second);
     });
     return {
         .identified       = static_cast<int>(identified),
-        .expected         = roster_snapshot_known_ ? static_cast<int>(run_roster_.size()) : full_party_size,
+        .expected         = roster_snapshot_known_ ? static_cast<int>(run_roster_guids_.size()) : full_party_size,
         .roster_known     = roster_snapshot_known_,
         .advanced_logging = advanced_logging_,
         .in_run           = in_active_run_locked(),
@@ -558,15 +560,15 @@ std::vector<EngineMessage> ShotCallEngine::collect_due_messages_locked(TimePoint
     }
 
     std::vector<EngineMessage> messages;
-    while (party_size_ok_ && !shot_call_queue_.empty()) {
-        const auto next       = shot_call_queue_.begin();
+    while (party_size_valid_ && !scheduled_calls_.empty()) {
+        const auto next       = scheduled_calls_.begin();
         EnemyAbility* ability = find_scheduled_ability_locked(next->second);
         if (ability != nullptr && next->first - options_.call_lead > now) {
             break;
         }
 
         const ScheduledShotCall call = std::move(next->second);
-        shot_call_queue_.erase(next);
+        scheduled_calls_.erase(next);
         if (ability == nullptr) {
             continue;
         }
@@ -614,11 +616,11 @@ void ShotCallEngine::process_shotcalls(const std::stop_token& stop_token)
 
             if (messages.empty()) {
                 const auto changed
-                    = [this, revision = queue_revision_] { return queue_revision_ != revision; };
+                    = [this, revision = schedule_revision_] { return schedule_revision_ != revision; };
                 if (const auto deadline = next_actionable_time_locked()) {
-                    wakeup_.wait_until(lock, stop_token, *deadline, changed);
+                    schedule_changed_.wait_until(lock, stop_token, *deadline, changed);
                 } else {
-                    wakeup_.wait(lock, stop_token, changed);
+                    schedule_changed_.wait(lock, stop_token, changed);
                 }
             }
         }

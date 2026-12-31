@@ -109,8 +109,8 @@ TEST(Constants, EnemyData_TableIsValid)
         EXPECT_GT(row.cooldown.count(), 0);
         EXPECT_GE(row.first_cast.count(), 0);
         EXPECT_FALSE(row.callout.empty());
-        EXPECT_TRUE(seen_pairs.emplace(row.enemy_id, row.spell_id).second)
-            << row.enemy_id << "/" << row.spell_id;
+        EXPECT_TRUE(seen_pairs.emplace(row.npc_id, row.spell_id).second)
+            << row.npc_id << "/" << row.spell_id;
         ++mechanic_counts[row.mechanic];
     }
 
@@ -136,9 +136,9 @@ TEST(Constants, EnemyData_KickRowsMatchPreviousInterruptableRows)
 
 TEST(Constants, EnemyData_MechanicMapping)
 {
-    const auto mechanic_for = [](std::string_view enemy_id, int spell_id) {
+    const auto mechanic_for = [](std::string_view npc_id, int spell_id) {
         for (const auto& row : Constants::enemy_data) {
-            if (row.enemy_id == enemy_id && row.spell_id == spell_id) {
+            if (row.npc_id == npc_id && row.spell_id == spell_id) {
                 return std::optional<Constants::Mechanic> { row.mechanic };
             }
         }

@@ -40,10 +40,10 @@ constexpr const char* PLAYER_DEATH_LINE
 
 // Looks up the first cast delay for a tracked ability so tests do not depend
 // on hard-coded enemy timings.
-std::optional<ch::milliseconds> first_cast_for(std::string_view enemy_id, int spell_id)
+std::optional<ch::milliseconds> first_cast_for(std::string_view npc_id, int spell_id)
 {
     for (const auto& entry : Constants::enemy_data) {
-        if (entry.enemy_id == enemy_id && entry.spell_id == spell_id) {
+        if (entry.npc_id == npc_id && entry.spell_id == spell_id) {
             return entry.first_cast;
         }
     }
@@ -74,7 +74,7 @@ TEST(Integration, EnemyCast_QueuesCall)
         }
     });
 
-    engine.dispatch_due(cast->time_stamp + *first_cast);
+    engine.dispatch_due(cast->timestamp + *first_cast);
     EXPECT_EQ(shotcalls, 1);
     EXPECT_FALSE(callout.empty());
 }
@@ -102,7 +102,7 @@ TEST(Integration, EnemyDeath_PurgesQueuedCalls)
         }
     });
 
-    engine.dispatch_due(cast->time_stamp + *first_cast);
+    engine.dispatch_due(cast->timestamp + *first_cast);
     EXPECT_EQ(shotcalls, 0);
 }
 
@@ -134,13 +134,13 @@ TEST(Integration, PlayerDeath_MakesPlayerUnselectable)
         callout = message.text;
     });
 
-    EXPECT_EQ(engine.dispatch_due(first_cast->time_stamp + *first_cast_delay), 1u);
+    EXPECT_EQ(engine.dispatch_due(first_cast->timestamp + *first_cast_delay), 1u);
     EXPECT_NE(callout.find("Lilrawb"), std::string::npos);
 
     engine.handle_event(*death);
     engine.handle_event(*second_cast);
 
-    EXPECT_EQ(engine.dispatch_due(second_cast->time_stamp + *first_cast_delay), 1u);
+    EXPECT_EQ(engine.dispatch_due(second_cast->timestamp + *first_cast_delay), 1u);
     EXPECT_NE(callout.find("this one is going off"), std::string::npos);
 }
 
@@ -156,7 +156,7 @@ TEST(Integration, CombatantInfoMakesPlayerAssignableWithoutAction)
     const auto first_cast = first_cast_for("210269", 463218);
     ASSERT_TRUE(first_cast.has_value());
 
-    EXPECT_EQ(combatant_info->source_id, "Player-3676-0CD71E8D");
+    EXPECT_EQ(combatant_info->source_guid, "Player-3676-0CD71E8D");
     EXPECT_EQ(combatant_info->spec_id, 65);
 
     engine.handle_event(*challenge);
@@ -168,7 +168,7 @@ TEST(Integration, CombatantInfoMakesPlayerAssignableWithoutAction)
         callout = message.text;
     });
 
-    EXPECT_EQ(engine.dispatch_due(cast->time_stamp + *first_cast), 1u);
+    EXPECT_EQ(engine.dispatch_due(cast->timestamp + *first_cast), 1u);
     // The Paladin is a valid assignee, so the fallback phrase must not appear.
     // The name is still unknown at this point and must not be invented.
     EXPECT_EQ(callout.find("this one is going off"), std::string::npos);
@@ -201,7 +201,7 @@ TEST(Integration, NameLearnedFromEnemyEventTargetingPlayer)
         callout = message.text;
     });
 
-    EXPECT_EQ(engine.dispatch_due(damage->time_stamp + *first_cast), 1u);
+    EXPECT_EQ(engine.dispatch_due(damage->timestamp + *first_cast), 1u);
     EXPECT_NE(callout.find("Bigchalupa"), std::string::npos);
 }
 
@@ -239,5 +239,5 @@ TEST(Integration, ChallengeRosterSnapshotCompletes)
     EXPECT_EQ(status.identified, 5);
     EXPECT_EQ(status.expected, 5);
 
-    EXPECT_EQ(engine.dispatch_due(cast->time_stamp + *first_cast), 1u);
+    EXPECT_EQ(engine.dispatch_due(cast->timestamp + *first_cast), 1u);
 }
