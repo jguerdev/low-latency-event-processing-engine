@@ -50,7 +50,6 @@ TEST(Protocol, EscapesQuotesBackslashesAndControlCharacters)
     EXPECT_NE(frame.find("\\t"), std::string::npos);
     EXPECT_NE(frame.find("\\u0001"), std::string::npos);
 
-    // Exactly one real newline: the frame terminator.
-    EXPECT_EQ(std::count(frame.begin(), frame.end(), '\n'), 1);
+    EXPECT_EQ(std::ranges::count(frame, '\n'), 1);
     EXPECT_EQ(frame.back(), '\n');
 }

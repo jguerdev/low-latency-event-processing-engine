@@ -1,833 +1,617 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <future>
+#include <ranges>
+#include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "constants.h"
 #include "engine.h"
 
 namespace ch = std::chrono;
+using namespace std::chrono_literals;
 
-// Helper: build a CombatEvent struct directly (bypasses parser).
-CombatEvent make_event(EventType type, const std::string& source_guid,
-    const std::string& name, std::uint32_t source_flags,
-    const std::string& target_guid, int spell_id, const std::string& npc_id = "",
-    ch::system_clock::time_point ts = ch::system_clock::now())
+namespace {
+
+// Returns the ID of the row with this name; a name missing from the table fails to compile.
+template <typename Table>
+consteval int id_of(const Table& table, std::string_view name)
 {
-    CombatEvent ev { };
-    ev.timestamp    = ts;
-    ev.type         = type;
-    ev.source_name  = name;
-    ev.source_guid  = source_guid;
-    ev.target_guid  = target_guid;
-    ev.source_flags = source_flags;
-    ev.spell_id     = spell_id;
-    ev.npc_id       = npc_id;
-    return ev;
+    return std::ranges::find(table, name, &std::ranges::range_value_t<Table>::name)->id;
 }
 
-constexpr std::uint32_t PLAYER_FLAG = 0x511;
-constexpr std::uint32_t ENEMY_FLAG  = 0xa48;
-
-// Builds a CHALLENGE_MODE_START event for the Cinderbrew Meadery fixture run.
-CombatEvent make_challenge_start(ch::system_clock::time_point ts)
+consteval int spec_id_of(std::string_view name)
 {
-    CombatEvent event;
-    event.timestamp      = ts;
-    event.type           = EventType::ChallengeModeStart;
-    event.instance_id    = 2661;
-    event.keystone_level = 13;
-    return event;
+    return id_of(Constants::specs, name);
 }
 
-CombatEvent make_encounter_start(int group_size, ch::system_clock::time_point ts)
+// Returns an NPC's row for this spell; a row missing from the table fails to compile.
+consteval const Constants::EnemySpellProfile& enemy_ability(
+    std::string_view npc_id, std::string_view spell_name)
 {
-    CombatEvent event;
-    event.timestamp    = ts;
-    event.type         = EventType::EncounterStart;
-    event.encounter_id = 2900;
-    event.group_size   = group_size;
-    event.instance_id  = 2661;
-    return event;
+    return *std::ranges::find_if(Constants::enemy_data, [=](const auto& row) {
+        return row.npc_id == npc_id && row.spell_name == spell_name;
+    });
 }
 
-CombatEvent make_combatant_info(
-    const std::string& guid, int spec_id, ch::system_clock::time_point ts)
+constexpr int unknown_id = 999999;
+
+constexpr int battle_shout     = id_of(Constants::identifying_spells, "Battle Shout");
+constexpr int healing_surge    = id_of(Constants::identifying_spells, "Healing Surge");
+constexpr int arcane_intellect = id_of(Constants::identifying_spells, "Arcane Intellect");
+constexpr int mark_of_the_wild = id_of(Constants::identifying_spells, "Mark of the Wild");
+constexpr int flash_of_light   = id_of(Constants::identifying_spells, "Flash of Light");
+constexpr int flash_heal       = id_of(Constants::identifying_spells, "Flash Heal");
+constexpr int pummel           = id_of(Constants::interrupts, "Pummel");
+constexpr int wind_shear       = id_of(Constants::interrupts, "Wind Shear");
+constexpr int skull_bash       = id_of(Constants::interrupts, "Skull Bash");
+constexpr int solar_beam       = id_of(Constants::interrupts, "Solar Beam");
+constexpr int counter_shot     = id_of(Constants::interrupts, "Counter Shot");
+constexpr int muzzle           = id_of(Constants::interrupts, "Muzzle");
+constexpr int shockwave        = id_of(Constants::crowd_controls, "Shockwave");
+constexpr int raise_ally       = id_of(Constants::battle_rezzes, "Raise Ally");
+
+constexpr const auto& kick_ability     = enemy_ability("216293", "Resonant Barrage");
+constexpr const auto& dot_kick_ability = enemy_ability("210269", "Volatile Keg");
+constexpr const auto& stop_ability     = enemy_ability("164557", "Thrash");
+constexpr const auto& dispel_ability   = enemy_ability("234957", "Arcing Energy");
+constexpr const auto& tank_hit_ability = enemy_ability("242631", "Arcane Slash");
+constexpr const auto& movement_ability = enemy_ability("236995", "Volatile Ejection");
+constexpr const auto& seed_ability     = enemy_ability("214761", "Stygian Seed");
+constexpr const auto& ray_ability      = enemy_ability("214761", "Tormenting Ray");
+
+static_assert(kick_ability.first_cast == 4000ms && kick_ability.cooldown == 16900ms);
+static_assert(dot_kick_ability.first_cast == 8500ms && dot_kick_ability.cooldown == 24200ms);
+static_assert(stop_ability.first_cast == 8900ms);
+static_assert(dispel_ability.first_cast == 15000ms);
+static_assert(tank_hit_ability.first_cast == 6900ms);
+static_assert(movement_ability.first_cast == 15000ms);
+static_assert(seed_ability.first_cast == 8300ms);
+static_assert(ray_ability.first_cast == 3300ms);
+
+constexpr auto default_call_lead              = 2500ms;
+constexpr auto default_late_grace             = 1000ms;
+constexpr auto default_party_status_interval  = 25000ms;
+constexpr std::string_view no_assignee_phrase = "this one is going off";
+
+struct TestPlayer {
+    std::string_view guid;
+    std::string_view name;
+};
+
+constexpr TestPlayer tank   = { "Player-1-AAA", "Tank" };
+constexpr TestPlayer healer = { "Player-1-BBB", "Healer" };
+constexpr TestPlayer druid  = { "Player-1-DRU", "Druid" };
+constexpr TestPlayer pala   = { "Player-1-PALA", "Pala" };
+
+constexpr std::array full_party_specs = { spec_id_of("Holy Paladin"),
+    spec_id_of("Unholy Death Knight"), spec_id_of("Protection Warrior"),
+    spec_id_of("Elemental Shaman"), spec_id_of("Destruction Warlock") };
+
+std::string enemy_guid(const Constants::EnemySpellProfile& ability, std::string_view spawn = "ABC")
 {
-    CombatEvent event;
-    event.timestamp   = ts;
-    event.type        = EventType::CombatantInfo;
-    event.source_guid = guid;
-    event.spec_id     = spec_id;
-    return event;
+    return "Creature-0-0-0-0-" + std::string { ability.npc_id } + "-" + std::string { spawn };
 }
 
-// ==================== Player Identification ====================
+// When an ability's first call is announced to an engine with the default lead.
+constexpr ch::milliseconds first_announcement(const Constants::EnemySpellProfile& ability)
+{
+    return ability.first_cast - default_call_lead;
+}
+
+// Feeds events to an idle engine and records its messages. Times are offsets from start.
+struct Scenario {
+    explicit Scenario(EngineOptions options = { })
+        : engine { options }
+    {
+        engine.set_shotcall_callback(
+            [this](const EngineMessage& message) { messages.push_back(message); });
+    }
+
+    void handle(CombatEvent event, ch::milliseconds at)
+    {
+        event.timestamp = start + at;
+        engine.handle_event(event);
+    }
+
+    void handle(EventType type, ch::milliseconds at)
+    {
+        CombatEvent event;
+        event.type = type;
+        handle(event, at);
+    }
+
+    void start_encounter(int group_size, ch::milliseconds at = 0ms)
+    {
+        CombatEvent event;
+        event.type       = EventType::EncounterStart;
+        event.group_size = group_size;
+        handle(event, at);
+    }
+
+    void log_version(bool advanced_logging)
+    {
+        CombatEvent event;
+        event.type             = EventType::CombatLogVersion;
+        event.advanced_logging = advanced_logging;
+        handle(event, 0ms);
+    }
+
+    void combatant_info(std::string_view guid, int spec_id, ch::milliseconds at = 0ms)
+    {
+        CombatEvent event;
+        event.type        = EventType::CombatantInfo;
+        event.source_guid = guid;
+        event.spec_id     = spec_id;
+        handle(event, at);
+    }
+
+    void player_event(EventType type, const TestPlayer& player, int spell_id,
+        ch::milliseconds at = 0ms, std::string_view target_guid = "")
+    {
+        CombatEvent event;
+        event.type         = type;
+        event.source_name  = player.name;
+        event.source_guid  = player.guid;
+        event.target_guid  = target_guid;
+        event.source_flags = party_player_flags;
+        event.spell_id     = spell_id;
+        handle(event, at);
+    }
+
+    void player_casts(const TestPlayer& player, int spell_id, ch::milliseconds at = 0ms,
+        std::string_view target_guid = "")
+    {
+        player_event(EventType::SpellCastSuccess, player, spell_id, at, target_guid);
+    }
+
+    void enemy_event(EventType type, const Constants::EnemySpellProfile& ability,
+        ch::milliseconds at = 0ms, std::string_view spawn = "ABC")
+    {
+        CombatEvent event;
+        event.type         = type;
+        event.source_name  = "Mob";
+        event.source_guid  = enemy_guid(ability, spawn);
+        event.npc_id       = ability.npc_id;
+        event.source_flags = hostile_npc_flags;
+        event.spell_id     = ability.spell_id;
+        handle(event, at);
+    }
+
+    void enemy_casts(const Constants::EnemySpellProfile& ability, ch::milliseconds at = 0ms,
+        std::string_view spawn = "ABC")
+    {
+        enemy_event(EventType::SpellCastSuccess, ability, at, spawn);
+    }
+
+    void dies(std::string_view guid, ch::milliseconds at = 0ms)
+    {
+        CombatEvent event;
+        event.type        = EventType::UnitDied;
+        event.target_guid = guid;
+        handle(event, at);
+    }
+
+    std::size_t dispatch(ch::milliseconds at) { return engine.dispatch_due(start + at); }
+
+    std::string last_text() const { return messages.empty() ? "" : messages.back().text; }
+
+    std::ptrdiff_t count(MessageType type) const
+    {
+        return std::ranges::count(messages, type, &EngineMessage::type);
+    }
+
+    static constexpr std::uint32_t party_player_flags = 0x511;
+    static constexpr std::uint32_t hostile_npc_flags  = 0xa48;
+
+    TimePoint start = ch::sys_days { 2025y / ch::June / 14 };
+    ShotCallEngine engine;
+    std::vector<EngineMessage> messages;
+};
+
+// A scenario that begins with a challenge run starting.
+struct ChallengeRun : Scenario {
+    explicit ChallengeRun(EngineOptions options = { })
+        : Scenario { options }
+    {
+        handle(EventType::ChallengeModeStart, 0ms);
+    }
+};
+
+// Returns the interrupt assigned to a player who has just cast a spell, or an empty string.
+std::string interrupt_assigned_after_cast(int spec_id, int cast_spell_id)
+{
+    ChallengeRun run;
+    run.combatant_info(tank.guid, spec_id);
+    run.player_casts(tank, cast_spell_id);
+    run.enemy_casts(kick_ability);
+    run.dispatch(first_announcement(kick_ability));
+
+    const auto& assignment = run.messages.at(0).assignment;
+    return assignment ? std::string { assignment->spell_name } : "";
+}
+
+}
 
 TEST(Engine, IdentifyPlayer_BattleShout_Warrior)
 {
-    ShotCallEngine engine;
-    auto ev = make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 6673); // Battle Shout
-    engine.handle_event(ev);
-
-    // A second event from the same source must not re-identify or crash.
-    auto ev2 = make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 6673);
-    engine.handle_event(ev2);
+    Scenario scenario;
+    scenario.player_casts(tank, battle_shout);
+    scenario.player_casts(tank, battle_shout);
 }
 
 TEST(Engine, IdentifyPlayer_UnknownSpell_NotAdded)
 {
-    ShotCallEngine engine;
-    auto ev = make_event(EventType::SpellCastSuccess, "Player-1-BBB", "Nobody", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 999999);
-    engine.handle_event(ev);
+    Scenario scenario;
+    scenario.player_casts(tank, unknown_id);
 }
 
 TEST(Engine, IdentifyPlayer_MultipleDifferentClasses)
 {
-    ShotCallEngine engine;
-    auto ev1 = make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Warrior", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 6673); // Battle Shout -> Warrior
-    auto ev2 = make_event(EventType::SpellCastSuccess, "Player-1-BBB", "Shaman", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 8004); // Healing Surge -> Shaman
-    auto ev3 = make_event(EventType::SpellCastSuccess, "Player-1-CCC", "Mage", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 1459); // Arcane Intellect -> Mage
-    engine.handle_event(ev1);
-    engine.handle_event(ev2);
-    engine.handle_event(ev3);
+    Scenario scenario;
+    scenario.player_casts({ "Player-1-AAA", "Warrior" }, battle_shout);
+    scenario.player_casts({ "Player-1-BBB", "Shaman" }, healing_surge);
+    scenario.player_casts({ "Player-1-CCC", "Mage" }, arcane_intellect);
 }
 
 TEST(Engine, FirstEventInterrupt_IdentifiesWarriorAndAppliesCooldown)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.player_casts(tank, pummel);
+    run.player_casts(tank, battle_shout, 1s);
+    run.enemy_casts(kick_ability);
 
-    // Pummel (6552) arrives before any class-identifying spell.
-    auto pummel = make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 6552, "", now);
-    engine.handle_event(pummel);
+    run.dispatch(kick_ability.first_cast);
+    EXPECT_TRUE(run.last_text().contains(no_assignee_phrase));
 
-    // A later identifying spell must not duplicate or reset the roster entry.
-    auto shout = make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now + ch::seconds { 1 });
-    engine.handle_event(shout);
-
-    auto enemy = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob", ENEMY_FLAG,
-        "Player-1-AAA", 434793, "216293", now);
-    engine.handle_event(enemy);
-
-    std::string callout;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        callout = message.text;
-    });
-
-    // Pummel is on cooldown until now+15s, so the 4s call has no interrupter.
-    engine.dispatch_due(now + ch::seconds { 4 });
-    EXPECT_NE(callout.find("this one is going off"), std::string::npos);
-
-    // The entry was not reset: after the cooldown the Warrior is assigned.
-    engine.dispatch_due(now + ch::milliseconds { 4000 + 16900 });
-    EXPECT_NE(callout.find("Tank"), std::string::npos);
+    run.dispatch(kick_ability.first_cast + kick_ability.cooldown);
+    EXPECT_TRUE(run.last_text().contains("Tank"));
 }
 
 TEST(Engine, FirstEventCrowdControl_IdentifiesWarrior)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.player_casts(tank, shockwave);
+    run.enemy_casts(stop_ability);
 
-    // Shockwave (46968) is only known through the crowd-control table.
-    auto shockwave = make_event(EventType::SpellCastSuccess, "Player-1-CCC", "Tank", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 46968, "", now);
-    engine.handle_event(shockwave);
-
-    // NPC 164557's AoE uses the Stun mechanic, so it needs a CCer.
-    auto enemy = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-164557-ABC", "Mob", ENEMY_FLAG,
-        "Player-1-CCC", 326409, "164557", now);
-    engine.handle_event(enemy);
-
-    std::string callout;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        callout = message.text;
-    });
-
-    engine.dispatch_due(now + ch::milliseconds { 8900 });
-    EXPECT_NE(callout.find("Tank"), std::string::npos);
+    run.dispatch(stop_ability.first_cast);
+    EXPECT_TRUE(run.last_text().contains("Tank"));
 }
 
 TEST(Engine, UnknownFirstSpell_IgnoredUntilIdentified)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.player_casts(tank, unknown_id);
+    run.player_casts(tank, battle_shout, 1s);
+    run.enemy_casts(kick_ability, 1s);
 
-    // The first event carries no class information: ignored without crashing.
-    auto unknown = make_event(EventType::SpellCastSuccess, "Player-1-BBB", "Nobody", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 999999, "", now);
-    engine.handle_event(unknown);
-
-    // A later identifying spell creates the entry.
-    auto shout = make_event(EventType::SpellCastSuccess, "Player-1-BBB", "Nobody", PLAYER_FLAG,
-        "Player-1-AAA", 6673, "", now + ch::seconds { 1 });
-    engine.handle_event(shout);
-
-    auto enemy = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob", ENEMY_FLAG,
-        "Player-1-AAA", 434793, "216293", now + ch::seconds { 1 });
-    engine.handle_event(enemy);
-
-    std::string callout;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        callout = message.text;
-    });
-
-    engine.dispatch_due(now + ch::seconds { 1 } + ch::seconds { 4 });
-    EXPECT_NE(callout.find("Nobody"), std::string::npos);
+    run.dispatch(1s + kick_ability.first_cast);
+    EXPECT_TRUE(run.last_text().contains("Tank"));
 }
 
 TEST(Engine, UnknownSpecCombatantInfo_DoesNotBlockIdentification)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.combatant_info(tank.guid, unknown_id);
+    run.player_casts(tank, battle_shout, 1s);
+    run.enemy_casts(kick_ability, 1s);
 
-    // An unknown spec must not create a player entry that would block the
-    // normal action-based identification path.
-    auto info    = make_event(EventType::CombatantInfo, "Player-1-ZZZ", "", 0, "", 0, "", now);
-    info.spec_id = 999999;
-    engine.handle_event(info);
-
-    auto shout = make_event(EventType::SpellCastSuccess, "Player-1-ZZZ", "Tank", PLAYER_FLAG,
-        "Player-1-AAA", 6673, "", now + ch::seconds { 1 });
-    engine.handle_event(shout);
-
-    auto enemy = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob", ENEMY_FLAG,
-        "Player-1-AAA", 434793, "216293", now + ch::seconds { 1 });
-    engine.handle_event(enemy);
-
-    std::string callout;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        callout = message.text;
-    });
-
-    engine.dispatch_due(now + ch::seconds { 1 } + ch::seconds { 4 });
-    EXPECT_NE(callout.find("Tank"), std::string::npos);
+    run.dispatch(1s + kick_ability.first_cast);
+    EXPECT_TRUE(run.last_text().contains("Tank"));
 }
-
-// ==================== Cooldown Tracking ====================
 
 TEST(Engine, InterruptCast_PutsOnCooldown)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.player_casts(tank, battle_shout);
+    run.player_casts(tank, pummel);
+    run.enemy_casts(kick_ability);
 
-    auto id_ev = make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now);
-    engine.handle_event(id_ev);
-
-    auto int_ev = make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 6552, "", now);
-    engine.handle_event(int_ev);
-
-    // Set up an enemy and shotcall to verify the player is on cooldown
-    auto enemy_ev = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now);
-    engine.handle_event(enemy_ev);
-
-    std::string last_callout;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        last_callout = message.text;
-    });
-
-    // Dispatch inside the lead window for the first shotcall (first_cast=4000ms).
-    auto dispatch_time = now + ch::milliseconds { 3500 };
-    engine.dispatch_due(dispatch_time);
-
-    // Warrior is on cooldown, should get "this one is going off"
-    EXPECT_NE(last_callout.find("this one is going off"), std::string::npos);
+    run.dispatch(3500ms);
+    EXPECT_TRUE(run.last_text().contains(no_assignee_phrase));
 }
 
 TEST(Engine, CCCast_PutsOnCooldown)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-
-    auto id_ev = make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now);
-    engine.handle_event(id_ev);
-
-    auto cc_ev = make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 46968, "", now);
-    engine.handle_event(cc_ev);
+    Scenario scenario;
+    scenario.player_casts(tank, battle_shout);
+    scenario.player_casts(tank, shockwave);
 }
 
 TEST(Engine, DamageFromADeadEnemyDoesNotTrackItAgain)
 {
-    ShotCallEngine engine;
-    const auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
-    engine.handle_event(
-        make_event(EventType::UnitDied, "", "", 0, "Creature-0-0-0-0-216293-ABC", 0, "", now));
-    engine.handle_event(make_event(EventType::SpellPeriodicDamage, "Creature-0-0-0-0-216293-ABC",
-        "Mob", ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now + ch::seconds { 1 }));
+    ChallengeRun run;
+    run.enemy_casts(kick_ability);
+    run.dies(enemy_guid(kick_ability));
+    run.enemy_event(EventType::SpellPeriodicDamage, kick_ability, 1s);
 
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 3500 }), 0u);
+    EXPECT_EQ(run.dispatch(3500ms), 0u);
 }
 
 TEST(Engine, OnlyACastStartsAPlayerCooldown)
 {
-    ShotCallEngine engine;
-    const auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now));
-    engine.handle_event(make_event(EventType::Other, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 6552, "", now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
+    ChallengeRun run;
+    run.player_casts(tank, battle_shout);
+    run.player_event(EventType::Other, tank, pummel);
+    run.enemy_casts(kick_ability);
 
-    std::string callout;
-    engine.set_shotcall_callback([&](const EngineMessage& message) { callout = message.text; });
-    engine.dispatch_due(now + ch::milliseconds { 3500 });
-
-    EXPECT_EQ(callout, "Tank kick AoE Barrage soon");
+    run.dispatch(3500ms);
+    EXPECT_EQ(run.last_text(), "Tank kick AoE Barrage soon");
 }
-
-// ==================== Death / Rez ====================
 
 TEST(Engine, PlayerDeath_MarkedDead)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.player_casts(tank, battle_shout);
+    run.dies(tank.guid);
+    run.enemy_casts(kick_ability);
 
-    auto id_ev = make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now);
-    engine.handle_event(id_ev);
-
-    auto death_ev = make_event(EventType::UnitDied, "", "", 0, "Player-1-AAA", 0, "", now);
-    engine.handle_event(death_ev);
-
-    // Set up enemy and try dispatch -- dead player should be skipped
-    auto enemy_ev = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now);
-    engine.handle_event(enemy_ev);
-
-    std::string last_callout;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        last_callout = message.text;
-    });
-
-    // Dispatch inside the lead window for the first shotcall (first_cast=4000ms).
-    engine.dispatch_due(now + ch::milliseconds { 3500 });
-    EXPECT_NE(last_callout.find("this one is going off"), std::string::npos);
+    run.dispatch(3500ms);
+    EXPECT_TRUE(run.last_text().contains(no_assignee_phrase));
 }
 
 TEST(Engine, BattleRez_RevivesPlayer)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.player_casts(tank, battle_shout);
+    run.player_casts(healer, mark_of_the_wild);
+    run.dies(tank.guid);
+    run.player_casts(healer, raise_ally, 0ms, tank.guid);
+    run.enemy_casts(kick_ability);
 
-    // Identify Warrior
-    auto id_ev = make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now);
-    engine.handle_event(id_ev);
-
-    // Identify Druid (separate player for the rez)
-    auto id_ev2 = make_event(EventType::SpellCastSuccess, "Player-1-BBB", "Healer", PLAYER_FLAG,
-        "Player-1-AAA", 1126, "", now);
-    engine.handle_event(id_ev2);
-
-    auto death_ev = make_event(EventType::UnitDied, "", "", 0, "Player-1-AAA", 0, "", now);
-    engine.handle_event(death_ev);
-
-    auto rez_ev = make_event(EventType::SpellCastSuccess, "Player-1-BBB", "Healer", PLAYER_FLAG,
-        "Player-1-AAA", 61999, "", now);
-    engine.handle_event(rez_ev);
-
-    auto enemy_ev = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-DEF", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now);
-    engine.handle_event(enemy_ev);
-
-    std::string last_callout;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        last_callout = message.text;
-    });
-
-    // Dispatch inside the lead window for the first shotcall (first_cast=4000ms).
-    engine.dispatch_due(now + ch::milliseconds { 3500 });
-    // The revived Warrior's interrupt is off cooldown, so the callout names it.
-    EXPECT_NE(last_callout.find("Tank"), std::string::npos);
+    run.dispatch(3500ms);
+    EXPECT_TRUE(run.last_text().contains("Tank"));
 }
 
 TEST(Engine, EnemyDeath_RemovesAndPurgesQueue)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.enemy_casts(kick_ability);
+    run.dies(enemy_guid(kick_ability));
 
-    auto enemy_ev = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now);
-    engine.handle_event(enemy_ev);
-
-    auto death_ev = make_event(EventType::UnitDied, "", "", 0, "Creature-0-0-0-0-216293-ABC", 0, "", now);
-    engine.handle_event(death_ev);
-
-    EXPECT_EQ(engine.dispatch_due(now + ch::seconds { 5 }), 0u);
+    EXPECT_EQ(run.dispatch(5s), 0u);
 }
 
 TEST(Engine, DeathOfUnknownEntity_NoOp)
 {
-    ShotCallEngine engine;
-    auto death_ev = make_event(EventType::UnitDied, "", "", 0, "Player-1-UNKNOWN", 0);
-    engine.handle_event(death_ev);
+    Scenario scenario;
+    scenario.dies("Player-1-UNKNOWN");
 }
-
-// ==================== Enemy Identification ====================
 
 TEST(Engine, IdentifyEnemy_TrackedNPC)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-
-    // 216293 is a tracked NPC in Ara-kara
-    auto ev = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob", ENEMY_FLAG,
-        "Player-1-AAA", 434793, "216293", now);
-    engine.handle_event(ev);
-
-    std::string last_callout;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        last_callout = message.text;
-    });
-    // First shotcall for 216293 (AoE Barrage) is at combat_start + 4000ms
-    const std::size_t dispatched = engine.dispatch_due(now + ch::seconds { 4 });
-    EXPECT_EQ(dispatched, 1u);
+    ChallengeRun run;
+    run.enemy_casts(kick_ability);
+    EXPECT_EQ(run.dispatch(kick_ability.first_cast), 1u);
 }
 
 TEST(Engine, IdentifyEnemy_UntrackedNPC_Ignored)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    auto ev = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-000000-ABC", "Mob", ENEMY_FLAG,
-        "Player-1-AAA", 1, "000000", now);
-    engine.handle_event(ev);
-    EXPECT_EQ(engine.dispatch_due(now + ch::seconds { 5 }), 0u);
+    ChallengeRun run;
+    auto untracked_ability   = kick_ability;
+    untracked_ability.npc_id = "000000";
+    run.enemy_casts(untracked_ability);
+    EXPECT_EQ(run.dispatch(5s), 0u);
 }
 
 TEST(Engine, IdentifyEnemy_EmptyNpcId_Ignored)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    auto ev = make_event(EventType::SpellCastSuccess, "Player-1-XYZ", "Mob", ENEMY_FLAG, "Player-1-AAA", 1,
-        "", now);
-    engine.handle_event(ev);
-    EXPECT_EQ(engine.dispatch_due(now + ch::seconds { 5 }), 0u);
+    ChallengeRun run;
+    auto ability_without_npc   = kick_ability;
+    ability_without_npc.npc_id = "";
+    run.enemy_casts(ability_without_npc);
+    EXPECT_EQ(run.dispatch(5s), 0u);
 }
 
 TEST(Engine, IdentifyEnemy_DuplicateGUID_NotReidentified)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    auto ev1 = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob", ENEMY_FLAG,
-        "Player-1-AAA", 434793, "216293", now);
-    auto ev2 = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob", ENEMY_FLAG,
-        "Player-1-AAA", 434793, "216293", now);
-    engine.handle_event(ev1);
-    engine.handle_event(ev2);
+    ChallengeRun run;
+    run.enemy_casts(kick_ability);
+    run.enemy_casts(kick_ability);
 }
 
 TEST(Engine, IdentifyEnemy_MultipleSpells)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.enemy_casts(seed_ability);
 
-    // NPC 214761 has two spells: Seed (23000ms cd) and Ray (10900ms cd)
-    auto ev = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-214761-ABC", "Mob", ENEMY_FLAG,
-        "Player-1-AAA", 432448, "214761", now);
-    engine.handle_event(ev);
-
-    std::vector<std::string> callouts;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        callouts.push_back(message.text);
-    });
-
-    // Dispatch multiple times covering both first_cast times
-    engine.dispatch_due(now + ch::milliseconds { 3300 }); // Ray first_cast
-    engine.dispatch_due(now + ch::milliseconds { 8300 }); // Seed first_cast
-    EXPECT_GE(callouts.size(), 2u);
+    run.dispatch(ray_ability.first_cast);
+    run.dispatch(seed_ability.first_cast);
+    EXPECT_GE(run.messages.size(), 2u);
 }
-
-// ==================== Shotcall Generation ====================
 
 TEST(Engine, GenerateShotcalls_CorrectCount)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    constexpr int casts_in_five_minutes = 5min / kick_ability.cooldown + 1;
+    static_assert(casts_in_five_minutes == 18);
 
-    // NPC 216293 has AoE Barrage: first_cast=4000ms, cd=16900ms
-    // Over 5 min (300000ms): iterations = (300000/16900)+1 = 18
-    auto ev = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob", ENEMY_FLAG,
-        "Player-1-AAA", 434793, "216293", now);
-    engine.handle_event(ev);
-
-    int count = 0;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        if (message.type == MessageType::ShotCall) {
-            ++count;
-        }
-    });
-
-    // Dispatch at each exact call_time.
-    long long first_cast_ms = 4000;
-    long long cd_ms         = 16900;
-    for (int i = 0; i < 18; i++) {
-        long long ms = first_cast_ms + i * cd_ms;
-        engine.dispatch_due(now + ch::milliseconds { ms });
+    ChallengeRun run;
+    run.enemy_casts(kick_ability);
+    for (int cast = 0; cast < casts_in_five_minutes; ++cast) {
+        run.dispatch(kick_ability.first_cast + cast * kick_ability.cooldown);
     }
-    EXPECT_EQ(count, 18);
+    EXPECT_EQ(run.count(MessageType::ShotCall), casts_in_five_minutes);
 }
 
 TEST(Engine, GenerateShotcalls_SortedByTime)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.enemy_casts(seed_ability);
 
-    // NPC 214761 has two spells: Seed (first_cast=8300, cd=23000) and Ray (first_cast=3300,
-    // cd=10900)
-    auto ev = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-214761-ABC", "Mob", ENEMY_FLAG,
-        "Player-1-AAA", 432448, "214761", now);
-    engine.handle_event(ev);
-
-    std::vector<ch::system_clock::time_point> dispatch_times;
-    engine.set_shotcall_callback([&](const EngineMessage&) {
-        dispatch_times.push_back(ch::system_clock::now());
-    });
-
-    // Step through time in 500ms increments to catch all shotcalls in their windows
-    int dispatched = 0;
-    for (long long ms = 0; ms <= 310000; ms += 500) {
-        dispatched += static_cast<int>(engine.dispatch_due(now + ch::milliseconds { ms }));
+    std::size_t dispatched = 0;
+    for (auto at = 0ms; at <= 310s; at += 500ms) {
+        dispatched += run.dispatch(at);
     }
-    EXPECT_GT(dispatched, 0);
+    EXPECT_GT(dispatched, 0u);
 }
-
-// ==================== Dispatch ====================
 
 TEST(Engine, Dispatch_AvailableInterrupter)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.player_casts(tank, battle_shout);
+    run.enemy_casts(kick_ability);
 
-    auto id_ev = make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now); // Warrior
-    engine.handle_event(id_ev);
-
-    // NPC 216293 tracks AoE Barrage with the Kick mechanic.
-    auto enemy_ev = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now);
-    engine.handle_event(enemy_ev);
-
-    std::string last_callout;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        last_callout = message.text;
-    });
-
-    engine.dispatch_due(now + ch::seconds { 4 });
-    EXPECT_NE(last_callout.find("Tank"), std::string::npos);
+    run.dispatch(kick_ability.first_cast);
+    EXPECT_TRUE(run.last_text().contains("Tank"));
 }
 
 TEST(Engine, Dispatch_InterrupterOnCooldown_AssignsNext)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.player_casts(tank, battle_shout);
+    run.player_casts(healer, healing_surge);
+    run.player_casts(tank, pummel);
+    run.enemy_casts(kick_ability);
 
-    auto id1 = make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG, "Player-1-BBB",
-        6673, "", now);
-    engine.handle_event(id1);
-    auto id2 = make_event(EventType::SpellCastSuccess, "Player-1-BBB", "Healer", PLAYER_FLAG,
-        "Player-1-AAA", 8004, "", now);
-    engine.handle_event(id2);
-
-    auto int_ev = make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 6552, "", now);
-    engine.handle_event(int_ev);
-
-    auto enemy_ev = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now);
-    engine.handle_event(enemy_ev);
-
-    std::string last_callout;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        last_callout = message.text;
-    });
-
-    engine.dispatch_due(now + ch::seconds { 4 });
-    EXPECT_NE(last_callout.find("Healer"), std::string::npos);
+    run.dispatch(kick_ability.first_cast);
+    EXPECT_TRUE(run.last_text().contains("Healer"));
 }
 
 TEST(Engine, Dispatch_AllOnCooldown_GoingOff)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.player_casts(tank, battle_shout);
+    run.player_casts(tank, pummel);
+    run.enemy_casts(kick_ability);
 
-    auto id1 = make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG, "Player-1-BBB",
-        6673, "", now);
-    engine.handle_event(id1);
-
-    auto int_ev = make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 6552, "", now);
-    engine.handle_event(int_ev);
-
-    auto enemy_ev = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now);
-    engine.handle_event(enemy_ev);
-
-    std::string last_callout;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        last_callout = message.text;
-    });
-
-    engine.dispatch_due(now + ch::seconds { 4 });
-    EXPECT_NE(last_callout.find("this one is going off"), std::string::npos);
+    run.dispatch(kick_ability.first_cast);
+    EXPECT_TRUE(run.last_text().contains(no_assignee_phrase));
 }
 
 TEST(Engine, Dispatch_DeadPlayerSkipped)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.player_casts(tank, battle_shout);
+    run.dies(tank.guid);
+    run.enemy_casts(kick_ability);
 
-    auto id_ev = make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now);
-    engine.handle_event(id_ev);
-
-    auto death_ev = make_event(EventType::UnitDied, "", "", 0, "Player-1-AAA", 0, "", now);
-    engine.handle_event(death_ev);
-
-    auto enemy_ev = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now);
-    engine.handle_event(enemy_ev);
-
-    std::string last_callout;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        last_callout = message.text;
-    });
-
-    engine.dispatch_due(now + ch::seconds { 4 });
-    EXPECT_NE(last_callout.find("this one is going off"), std::string::npos);
+    run.dispatch(kick_ability.first_cast);
+    EXPECT_TRUE(run.last_text().contains(no_assignee_phrase));
 }
 
 TEST(Engine, Dispatch_StunRow_AssignsCcer)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.player_casts(tank, battle_shout);
+    run.enemy_casts(stop_ability);
 
-    auto id_ev = make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now);
-    engine.handle_event(id_ev);
-
-    // NPC 164557's AoE uses the Stun mechanic, so it needs a CCer.
-    auto enemy_ev = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-164557-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 326409, "164557", now);
-    engine.handle_event(enemy_ev);
-
-    std::string last_callout;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        last_callout = message.text;
-    });
-
-    // First cast at 8900ms
-    engine.dispatch_due(now + ch::milliseconds { 8900 });
-    EXPECT_NE(last_callout.find("Tank"), std::string::npos);
+    run.dispatch(stop_ability.first_cast);
+    EXPECT_TRUE(run.last_text().contains("Tank"));
 }
 
 TEST(Engine, Mechanics_TextOnlyRowsIgnoreAvailableAssignees)
 {
-    // A Warrior is available, but Dispel/TankHit/Movement/Awareness rows
-    // announce text without an assignee.
-    const auto dispatched_for
-        = [](std::string_view npc_id, int spell_id, ch::milliseconds first_cast) {
-              ShotCallEngine engine;
-              auto now = ch::system_clock::now();
-              engine.handle_event(make_challenge_start(now));
-              engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Warrior",
-                  PLAYER_FLAG, "Player-1-BBB", 6673, "", now));
-              engine.handle_event(make_event(EventType::SpellCastStart,
-                  "Creature-0-0-0-0-" + std::string(npc_id) + "-ABC", "Mob", ENEMY_FLAG,
-                  "Player-1-AAA", spell_id, std::string(npc_id), now));
+    const auto expect_text_only
+        = [](const Constants::EnemySpellProfile& ability, std::string_view text) {
+              ChallengeRun run;
+              run.player_casts(tank, battle_shout);
+              run.enemy_event(EventType::SpellCastStart, ability);
+              run.dispatch(first_announcement(ability));
 
-              EngineMessage dispatched;
-              engine.set_shotcall_callback(
-                  [&](const EngineMessage& message) { dispatched = message; });
-              engine.dispatch_due(now + first_cast - ch::milliseconds { 2500 });
-              return dispatched;
+              EXPECT_EQ(run.messages.at(0).text, text);
+              EXPECT_FALSE(run.messages.at(0).assignment.has_value()) << text;
           };
 
-    const EngineMessage dispel = dispatched_for("234957", 1221483, ch::milliseconds { 15000 });
-    EXPECT_EQ(dispel.text, "Dispel Dispel soon");
-    EXPECT_FALSE(dispel.assignment.has_value());
-
-    const EngineMessage tank_hit = dispatched_for("242631", 1235368, ch::milliseconds { 6900 });
-    EXPECT_EQ(tank_hit.text, "Tank Tank Frontal soon");
-    EXPECT_FALSE(tank_hit.assignment.has_value());
-
-    const EngineMessage movement = dispatched_for("236995", 1226111, ch::milliseconds { 15000 });
-    EXPECT_EQ(movement.text, "Ejection soon");
-    EXPECT_FALSE(movement.assignment.has_value());
-
-    const EngineMessage awareness = dispatched_for("214761", 431364, ch::milliseconds { 3300 });
-    EXPECT_EQ(awareness.text, "Ray soon");
-    EXPECT_FALSE(awareness.assignment.has_value());
+    expect_text_only(dispel_ability, "Dispel Dispel soon");
+    expect_text_only(tank_hit_ability, "Tank Tank Frontal soon");
+    expect_text_only(movement_ability, "Ejection soon");
+    expect_text_only(ray_ability, "Ray soon");
 }
-
-// ==================== Run boundaries ====================
 
 TEST(Engine, EnemyEventWhileIdle_IgnoredUntilChallengeStart)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
+    Scenario scenario;
+    scenario.enemy_casts(kick_ability);
+    EXPECT_EQ(scenario.dispatch(kick_ability.first_cast), 0u);
 
-    auto enemy = make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob", ENEMY_FLAG,
-        "Player-1-AAA", 434793, "216293", now);
-
-    engine.handle_event(enemy);
-    EXPECT_EQ(engine.dispatch_due(now + ch::seconds { 4 }), 0u);
-
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(enemy);
-    EXPECT_EQ(engine.dispatch_due(now + ch::seconds { 4 }), 1u);
+    scenario.handle(EventType::ChallengeModeStart, 0ms);
+    scenario.enemy_casts(kick_ability);
+    EXPECT_EQ(scenario.dispatch(kick_ability.first_cast), 1u);
 }
 
 TEST(Engine, EnemyAuraDuringRun_DoesNotEngage)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
+    ChallengeRun run;
+    run.enemy_event(EventType::Other, kick_ability);
+    EXPECT_EQ(run.dispatch(kick_ability.first_cast), 0u);
 
-    engine.handle_event(make_challenge_start(now));
-
-    auto aura = make_event(EventType::Other, "Creature-0-0-0-0-216293-ABC", "Mob", ENEMY_FLAG,
-        "Player-1-AAA", 434793, "216293", now);
-    engine.handle_event(aura);
-    EXPECT_EQ(engine.dispatch_due(now + ch::seconds { 4 }), 0u);
-
-    auto cast = make_event(EventType::SpellCastStart, "Creature-0-0-0-0-216293-ABC", "Mob", ENEMY_FLAG,
-        "Player-1-AAA", 434793, "216293", now);
-    engine.handle_event(cast);
-    EXPECT_EQ(engine.dispatch_due(now + ch::seconds { 4 }), 1u);
+    run.enemy_event(EventType::SpellCastStart, kick_ability);
+    EXPECT_EQ(run.dispatch(kick_ability.first_cast), 1u);
 }
 
 TEST(Engine, EncounterStart_GroupSizeFiveAllowsCalls)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-
-    engine.handle_event(make_encounter_start(5, now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
-
-    EXPECT_EQ(engine.dispatch_due(now + ch::seconds { 4 }), 1u);
+    Scenario scenario;
+    scenario.start_encounter(5);
+    scenario.enemy_casts(kick_ability);
+    EXPECT_EQ(scenario.dispatch(kick_ability.first_cast), 1u);
 }
 
 TEST(Engine, EncounterStart_WrongGroupSizePausesAndValidRestores)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
+    Scenario scenario;
+    scenario.start_encounter(3);
+    scenario.enemy_casts(kick_ability);
+    EXPECT_EQ(scenario.dispatch(kick_ability.first_cast), 0u);
 
-    engine.handle_event(make_encounter_start(3, now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
-    EXPECT_EQ(engine.dispatch_due(now + ch::seconds { 4 }), 0u);
-
-    engine.handle_event(make_encounter_start(5, now + ch::seconds { 1 }));
-    EXPECT_EQ(engine.dispatch_due(now + ch::seconds { 4 }), 1u);
+    scenario.start_encounter(5, 1s);
+    EXPECT_EQ(scenario.dispatch(kick_ability.first_cast), 1u);
 }
 
 TEST(Engine, ChallengeModeEnd_PurgesCallsAndIgnoresEndBeforeStart)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
+    Scenario scenario;
+    scenario.handle(EventType::ChallengeModeEnd, 0ms);
 
-    // End before any start is a no-op.
-    engine.handle_event(make_event(EventType::ChallengeModeEnd, "", "", 0, "", 0, "", now));
+    scenario.handle(EventType::ChallengeModeStart, 0ms);
+    scenario.enemy_casts(kick_ability);
+    EXPECT_EQ(scenario.dispatch(kick_ability.first_cast), 1u);
 
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
-    EXPECT_EQ(engine.dispatch_due(now + ch::seconds { 4 }), 1u);
-
-    engine.handle_event(
-        make_event(EventType::ChallengeModeEnd, "", "", 0, "", 0, "", now + ch::seconds { 1 }));
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 4000 + 16900 }), 0u);
+    scenario.handle(EventType::ChallengeModeEnd, 1s);
+    EXPECT_EQ(scenario.dispatch(kick_ability.first_cast + kick_ability.cooldown), 0u);
 }
 
 TEST(Engine, EncounterEnd_DoesNotPurgeChallengeQueue)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
+    ChallengeRun run;
+    run.enemy_casts(kick_ability);
+    run.start_encounter(5);
+    run.handle(EventType::EncounterEnd, 1s);
 
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
-    engine.handle_event(make_encounter_start(5, now));
-    engine.handle_event(make_event(EventType::EncounterEnd, "", "", 0, "", 0, "", now + ch::seconds { 1 }));
-
-    EXPECT_EQ(engine.dispatch_due(now + ch::seconds { 4 }), 1u);
+    EXPECT_EQ(run.dispatch(kick_ability.first_cast), 1u);
 }
 
 TEST(Engine, ZoneChangeWhileEncounterActive_EndsRun)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
+    Scenario scenario;
+    scenario.start_encounter(5);
+    scenario.enemy_casts(kick_ability);
+    CombatEvent zone_change;
+    zone_change.type        = EventType::ZoneChange;
+    zone_change.instance_id = 9999;
+    scenario.handle(zone_change, 1s);
 
-    engine.handle_event(make_encounter_start(5, now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
-
-    auto zone        = make_event(EventType::ZoneChange, "", "", 0, "", 0, "", now + ch::seconds { 1 });
-    zone.instance_id = 9999;
-    engine.handle_event(zone);
-
-    EXPECT_EQ(engine.dispatch_due(now + ch::seconds { 4 }), 0u);
-    EXPECT_FALSE(engine.party_status().in_run);
+    EXPECT_EQ(scenario.dispatch(kick_ability.first_cast), 0u);
+    EXPECT_FALSE(scenario.engine.party_status().in_run);
 }
-
-// ==================== Roster snapshot and party status ====================
 
 TEST(Engine, PartyStatus_FivePlayerSnapshot)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    for (const int spec_id : full_party_specs) {
+        run.combatant_info("Player-1-" + std::to_string(spec_id), spec_id, 1ms);
+    }
+    run.player_casts({ "Player-1-65", "Pala" }, flash_of_light, 2ms);
 
-    engine.handle_event(make_combatant_info("Player-1-PALA", 65, now + ch::milliseconds { 1 }));
-    engine.handle_event(make_combatant_info("Player-1-DK", 252, now + ch::milliseconds { 1 }));
-    engine.handle_event(make_combatant_info("Player-1-WAR", 73, now + ch::milliseconds { 1 }));
-    engine.handle_event(make_combatant_info("Player-1-SHA", 262, now + ch::milliseconds { 1 }));
-    engine.handle_event(make_combatant_info("Player-1-WLK", 267, now + ch::milliseconds { 1 }));
-
-    // A later non-COMBATANT_INFO event finalizes the snapshot.
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-PALA", "Pala", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 19750, "", now + ch::milliseconds { 2 }));
-
-    const PartyStatus status = engine.party_status();
+    const PartyStatus status = run.engine.party_status();
     EXPECT_TRUE(status.roster_known);
     EXPECT_TRUE(status.in_run);
     EXPECT_EQ(status.identified, 5);
@@ -836,19 +620,14 @@ TEST(Engine, PartyStatus_FivePlayerSnapshot)
 
 TEST(Engine, PartyStatus_SnapshotWithFourPlayersReportsGap)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.combatant_info(tank.guid, spec_id_of("Holy Paladin"));
+    run.combatant_info("Player-1-B", spec_id_of("Unholy Death Knight"));
+    run.combatant_info("Player-1-C", spec_id_of("Protection Warrior"));
+    run.combatant_info("Player-1-D", unknown_id);
+    run.player_casts(tank, battle_shout, 1ms);
 
-    engine.handle_event(make_combatant_info("Player-1-A", 65, now));
-    engine.handle_event(make_combatant_info("Player-1-B", 252, now));
-    engine.handle_event(make_combatant_info("Player-1-C", 73, now));
-    engine.handle_event(make_combatant_info("Player-1-D", 999999, now));
-
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-A", "A", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 6673, "", now + ch::milliseconds { 1 }));
-
-    const PartyStatus status = engine.party_status();
+    const PartyStatus status = run.engine.party_status();
     EXPECT_TRUE(status.roster_known);
     EXPECT_EQ(status.identified, 3);
     EXPECT_EQ(status.expected, 4);
@@ -856,34 +635,26 @@ TEST(Engine, PartyStatus_SnapshotWithFourPlayersReportsGap)
 
 TEST(Engine, PartyStatus_NoSnapshotIsNotKnown)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.player_casts(tank, battle_shout);
 
-    // Without COMBATANT_INFO the first event resolves the snapshot as unknown.
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-A", "A", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 6673, "", now));
-
-    const PartyStatus status = engine.party_status();
+    const PartyStatus status = run.engine.party_status();
     EXPECT_FALSE(status.roster_known);
     EXPECT_EQ(status.expected, 5);
 }
 
 TEST(Engine, PartyStatus_SnapshotFinalizesWhenWindowElapses)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_combatant_info("Player-1-A", 65, now));
-    engine.handle_event(make_combatant_info("Player-1-B", 252, now));
+    constexpr auto snapshot_window = 500ms;
+    ChallengeRun run;
+    run.combatant_info("Player-1-A", spec_id_of("Holy Paladin"));
+    run.combatant_info("Player-1-B", spec_id_of("Unholy Death Knight"));
 
-    // Before the window closes the snapshot is still pending.
-    engine.dispatch_due(now + ch::milliseconds { 499 });
-    EXPECT_FALSE(engine.party_status().roster_known);
+    run.dispatch(snapshot_window - 1ms);
+    EXPECT_FALSE(run.engine.party_status().roster_known);
 
-    // The scheduler tick with a later now finalizes it without another event.
-    engine.dispatch_due(now + ch::milliseconds { 501 });
-    const PartyStatus status = engine.party_status();
+    run.dispatch(snapshot_window + 1ms);
+    const PartyStatus status = run.engine.party_status();
     EXPECT_TRUE(status.roster_known);
     EXPECT_EQ(status.identified, 2);
     EXPECT_EQ(status.expected, 2);
@@ -891,237 +662,136 @@ TEST(Engine, PartyStatus_SnapshotFinalizesWhenWindowElapses)
 
 TEST(Engine, PartyStatus_CombatLogVersionRecordsAdvancedLogging)
 {
-    ShotCallEngine engine;
+    Scenario scenario;
+    scenario.log_version(true);
 
-    auto version             = make_event(EventType::CombatLogVersion, "", "", 0, "", 0);
-    version.advanced_logging = true;
-    engine.handle_event(version);
-
-    const PartyStatus status = engine.party_status();
+    const PartyStatus status = scenario.engine.party_status();
     EXPECT_TRUE(status.advanced_logging);
     EXPECT_FALSE(status.in_run);
 }
 
 TEST(Engine, ClassKnowledgeSurvivesBetweenKeys)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
+    ChallengeRun run;
+    run.combatant_info(pala.guid, spec_id_of("Holy Paladin"));
+    run.player_casts(pala, flash_of_light, 1ms);
+    run.handle(EventType::ChallengeModeEnd, 5s);
 
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_combatant_info("Player-1-PALA", 65, now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-PALA", "Pala", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 19750, "", now + ch::milliseconds { 1 }));
-    engine.handle_event(
-        make_event(EventType::ChallengeModeEnd, "", "", 0, "", 0, "", now + ch::seconds { 5 }));
+    run.handle(EventType::ChallengeModeStart, 10s);
+    run.combatant_info(pala.guid, spec_id_of("Holy Paladin"), 10s);
+    run.player_casts(pala, flash_of_light, 10s + 1ms);
+    run.enemy_casts(kick_ability, 10s + 1ms);
 
-    const auto key_two = now + ch::seconds { 10 };
-    engine.handle_event(make_challenge_start(key_two));
-    engine.handle_event(make_combatant_info("Player-1-PALA", 65, key_two));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-PALA", "Pala", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 19750, "", key_two + ch::milliseconds { 1 }));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-PALA", 434793, "216293", key_two + ch::milliseconds { 1 }));
-
-    std::string callout;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        callout = message.text;
-    });
-
-    EXPECT_EQ(engine.dispatch_due(key_two + ch::milliseconds { 1 } + ch::seconds { 4 }), 1u);
-    EXPECT_NE(callout.find("Pala"), std::string::npos);
+    EXPECT_EQ(run.dispatch(10s + 1ms + kick_ability.first_cast), 1u);
+    EXPECT_TRUE(run.last_text().contains("Pala"));
 }
 
 TEST(Engine, PreviousRunPlayerNotInSnapshotIsNotAssigned)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
+    ChallengeRun run;
+    run.player_casts({ "Player-1-OLD", "OldTank" }, battle_shout);
+    run.handle(EventType::ChallengeModeEnd, 5s);
 
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-OLD", "OldTank", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now));
-    engine.handle_event(
-        make_event(EventType::ChallengeModeEnd, "", "", 0, "", 0, "", now + ch::seconds { 5 }));
+    run.handle(EventType::ChallengeModeStart, 10s);
+    run.combatant_info(pala.guid, spec_id_of("Holy Paladin"), 10s);
+    run.player_casts(pala, flash_of_light, 10s + 1ms);
+    run.enemy_casts(kick_ability, 10s + 1ms);
 
-    const auto key_two = now + ch::seconds { 10 };
-    engine.handle_event(make_challenge_start(key_two));
-    engine.handle_event(make_combatant_info("Player-1-PALA", 65, key_two));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-PALA", "Pala", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 19750, "", key_two + ch::milliseconds { 1 }));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-PALA", 434793, "216293", key_two + ch::milliseconds { 1 }));
-
-    std::string callout;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        callout = message.text;
-    });
-
-    EXPECT_EQ(engine.dispatch_due(key_two + ch::milliseconds { 1 } + ch::seconds { 4 }), 1u);
-    EXPECT_NE(callout.find("Pala"), std::string::npos);
-    EXPECT_EQ(callout.find("OldTank"), std::string::npos);
+    EXPECT_EQ(run.dispatch(10s + 1ms + kick_ability.first_cast), 1u);
+    EXPECT_TRUE(run.last_text().contains("Pala"));
+    EXPECT_FALSE(run.last_text().contains("OldTank"));
 }
-
-// ==================== Scheduler ====================
 
 TEST(Engine, DispatchDue_RespectsLeadWindow)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
+    ChallengeRun run;
+    run.enemy_casts(kick_ability);
 
-    int callbacks = 0;
-    engine.set_shotcall_callback([&](const EngineMessage&) {
-        ++callbacks;
-    });
-
-    // AoE Barrage is due at now+4000ms; the default lead is 2500ms.
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 1499 }), 0u);
-    EXPECT_EQ(callbacks, 0);
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 1500 }), 1u);
-    EXPECT_EQ(callbacks, 1);
+    EXPECT_EQ(run.dispatch(first_announcement(kick_ability) - 1ms), 0u);
+    EXPECT_EQ(run.messages.size(), 0u);
+    EXPECT_EQ(run.dispatch(first_announcement(kick_ability)), 1u);
+    EXPECT_EQ(run.messages.size(), 1u);
 }
 
 TEST(Engine, DispatchDue_LateWithinGraceAndRecurrenceAfterExpiry)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
+    constexpr auto second_cast = kick_ability.first_cast + kick_ability.cooldown;
+    constexpr auto third_cast  = second_cast + kick_ability.cooldown;
+    ChallengeRun run;
+    run.enemy_casts(kick_ability);
 
-    int shotcalls = 0;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        if (message.type == MessageType::ShotCall) {
-            ++shotcalls;
-        }
-    });
-
-    // 999ms late is still inside the 1000ms grace.
-    engine.dispatch_due(now + ch::milliseconds { 4999 });
-    EXPECT_EQ(shotcalls, 1);
-    // The next occurrence is due at now+20900ms and has expired at now+22400ms.
-    engine.dispatch_due(now + ch::milliseconds { 22400 });
-    EXPECT_EQ(shotcalls, 1);
-    // Expiry still advanced the recurrence: the following occurrence is announced.
-    engine.dispatch_due(now + ch::milliseconds { 37800 });
-    EXPECT_EQ(shotcalls, 2);
+    run.dispatch(kick_ability.first_cast + default_late_grace - 1ms);
+    EXPECT_EQ(run.count(MessageType::ShotCall), 1);
+    run.dispatch(second_cast + default_late_grace + 500ms);
+    EXPECT_EQ(run.count(MessageType::ShotCall), 1);
+    run.dispatch(third_cast);
+    EXPECT_EQ(run.count(MessageType::ShotCall), 2);
 }
 
 TEST(Engine, DispatchDue_BacklogDispatchesDueCallInSamePass)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-
-    // Ten enemies whose first cast has already expired by the dispatch time.
-    for (int i = 0; i < 10; ++i) {
-        engine.handle_event(make_event(EventType::SpellCastSuccess,
-            "Creature-0-0-0-0-216293-" + std::to_string(i), "Mob", ENEMY_FLAG, "Player-1-AAA",
-            434793, "216293", now));
+    ChallengeRun run;
+    for (int expired_enemy = 0; expired_enemy < 10; ++expired_enemy) {
+        run.enemy_casts(kick_ability, 0ms, std::to_string(expired_enemy));
     }
-    // One enemy whose call is due exactly at the dispatch time.
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now + ch::milliseconds { 5000 }));
+    run.enemy_casts(kick_ability, 5s);
 
-    int callbacks = 0;
-    engine.set_shotcall_callback([&](const EngineMessage&) {
-        ++callbacks;
-    });
-
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 9000 }), 1u);
-    EXPECT_EQ(callbacks, 1);
+    EXPECT_EQ(run.dispatch(5s + kick_ability.first_cast), 1u);
+    EXPECT_EQ(run.messages.size(), 1u);
 }
 
 TEST(Engine, DispatchDue_DispatchesInDueOrder)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.enemy_casts(seed_ability);
+    run.enemy_casts(kick_ability);
 
-    // NPC 214761 schedules Ray at now+3300ms; NPC 216293 schedules AoE Barrage at now+4000ms.
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-214761-AAA", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 432448, "214761", now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
-
-    std::vector<std::string> enemy_order;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        enemy_order.push_back(message.enemy_guid);
-    });
-
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 4000 }), 2u);
-    ASSERT_EQ(enemy_order.size(), 2u);
-    EXPECT_EQ(enemy_order[0], "Creature-0-0-0-0-214761-AAA");
-    EXPECT_EQ(enemy_order[1], "Creature-0-0-0-0-216293-ABC");
+    EXPECT_EQ(run.dispatch(kick_ability.first_cast), 2u);
+    ASSERT_EQ(run.messages.size(), 2u);
+    EXPECT_EQ(run.messages[0].enemy_guid, enemy_guid(seed_ability));
+    EXPECT_EQ(run.messages[1].enemy_guid, enemy_guid(kick_ability));
 }
 
 TEST(Engine, DispatchDue_LazyRecurrenceOneCooldownLater)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
+    constexpr auto second_announcement = first_announcement(kick_ability) + kick_ability.cooldown;
+    ChallengeRun run;
+    run.enemy_casts(kick_ability);
 
-    int callbacks = 0;
-    engine.set_shotcall_callback([&](const EngineMessage&) {
-        ++callbacks;
-    });
-
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 4000 }), 1u);
-    // The next occurrence is due at now+20900ms and becomes dispatchable one lead earlier.
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 18399 }), 0u);
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 18400 }), 1u);
-    EXPECT_EQ(callbacks, 2);
+    EXPECT_EQ(run.dispatch(kick_ability.first_cast), 1u);
+    EXPECT_EQ(run.dispatch(second_announcement - 1ms), 0u);
+    EXPECT_EQ(run.dispatch(second_announcement), 1u);
+    EXPECT_EQ(run.messages.size(), 2u);
 }
 
 TEST(Engine, DispatchDue_EnemyDeathLazilyCancelsCalls)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
+    ChallengeRun run;
+    run.enemy_casts(kick_ability);
+    run.dies(enemy_guid(kick_ability), 1s);
 
-    auto death = make_event(EventType::UnitDied, "", "", 0, "Creature-0-0-0-0-216293-ABC", 0, "",
-        now + ch::seconds { 1 });
-    engine.handle_event(death);
-
-    int callbacks = 0;
-    engine.set_shotcall_callback([&](const EngineMessage&) {
-        ++callbacks;
-    });
-
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 4000 }), 0u);
-    EXPECT_EQ(callbacks, 0);
-    // No recurrence survives the dead enemy either.
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 20900 }), 0u);
+    EXPECT_EQ(run.dispatch(kick_ability.first_cast), 0u);
+    EXPECT_EQ(run.messages.size(), 0u);
+    EXPECT_EQ(run.dispatch(kick_ability.first_cast + kick_ability.cooldown), 0u);
 }
 
 TEST(Engine, DispatchDue_CustomLead)
 {
-    ShotCallEngine engine { { .call_lead = ch::milliseconds { 2000 }, .late_grace = ch::milliseconds { 500 } } };
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
+    constexpr auto call_lead = 2000ms;
+    ChallengeRun run { { .call_lead = call_lead, .late_grace = 500ms } };
+    run.enemy_casts(kick_ability);
 
-    // Due at now+4000ms; the custom lead is 2000ms.
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 1999 }), 0u);
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 2000 }), 1u);
+    EXPECT_EQ(run.dispatch(kick_ability.first_cast - call_lead - 1ms), 0u);
+    EXPECT_EQ(run.dispatch(kick_ability.first_cast - call_lead), 1u);
 }
 
 TEST(Engine, DispatchDue_CustomGrace)
 {
-    ShotCallEngine engine { { .call_lead = ch::milliseconds { 1000 }, .late_grace = ch::milliseconds { 100 } } };
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
+    constexpr auto late_grace = 100ms;
+    ChallengeRun run { { .call_lead = 1000ms, .late_grace = late_grace } };
+    run.enemy_casts(kick_ability);
 
-    // 101ms late exceeds the custom grace.
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 4101 }), 0u);
+    EXPECT_EQ(run.dispatch(kick_ability.first_cast + late_grace + 1ms), 0u);
 }
 
 TEST(Engine, ProcessShotcalls_StopsPromptly)
@@ -1134,269 +804,151 @@ TEST(Engine, ProcessShotcalls_StopsPromptly)
     } };
 
     worker.request_stop();
-    EXPECT_EQ(finished.get_future().wait_for(ch::seconds { 2 }), std::future_status::ready);
+    EXPECT_EQ(finished.get_future().wait_for(2s), std::future_status::ready);
 }
 
 TEST(Engine, ProcessShotcalls_DispatchesEventsFedFromAnotherThread)
 {
-    ShotCallEngine engine { { .late_grace = ch::minutes { 1 } } };
+    Scenario scenario { { .late_grace = 1min } };
     std::promise<std::string> first_callout;
     auto received = first_callout.get_future();
-    engine.set_shotcall_callback([&, delivered = false](const EngineMessage& message) mutable {
-        if (!delivered) {
-            delivered = true;
-            first_callout.set_value(message.text);
-        }
-    });
+    scenario.engine.set_shotcall_callback(
+        [&, delivered = false](const EngineMessage& message) mutable {
+            if (!std::exchange(delivered, true)) {
+                first_callout.set_value(message.text);
+            }
+        });
 
-    const std::jthread scheduler { [&engine](const std::stop_token& stop_token) {
-        engine.process_shotcalls(stop_token);
+    const std::jthread scheduler { [&scenario](const std::stop_token& stop_token) {
+        scenario.engine.process_shotcalls(stop_token);
     } };
 
-    const auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    scenario.start = ch::system_clock::now();
+    scenario.handle(EventType::ChallengeModeStart, 0ms);
     for (int enemy = 0; enemy < 50; ++enemy) {
-        engine.handle_event(make_event(EventType::SpellCastSuccess,
-            "Creature-0-0-0-0-216293-" + std::to_string(enemy), "Mob", ENEMY_FLAG, "Player-1-AAA",
-            434793, "216293", now - ch::seconds { 3 }));
-        EXPECT_TRUE(engine.party_status().in_run);
+        scenario.enemy_casts(kick_ability, -3s, std::to_string(enemy));
+        EXPECT_TRUE(scenario.engine.party_status().in_run);
     }
 
-    ASSERT_EQ(received.wait_for(ch::seconds { 10 }), std::future_status::ready);
+    ASSERT_EQ(received.wait_for(10s), std::future_status::ready);
     EXPECT_EQ(received.get(), "this one is going off — AoE Barrage soon");
 }
 
-// ==================== Prediction resync and text ====================
-
 TEST(Engine, ResyncLaterCastMovesNextCall)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    constexpr auto resynced_cast = 10s + dot_kick_ability.cooldown;
+    ChallengeRun run;
+    run.enemy_event(EventType::SpellCastStart, dot_kick_ability);
+    run.enemy_event(EventType::SpellCastStart, dot_kick_ability, 10s);
 
-    const std::string enemy_guid = "Creature-0-0-0-0-210269-ABC";
-    engine.handle_event(make_event(
-        EventType::SpellCastStart, enemy_guid, "Mob", ENEMY_FLAG, "Player-1-AAA", 463218, "210269", now));
-    engine.handle_event(make_event(EventType::SpellCastStart, enemy_guid, "Mob", ENEMY_FLAG,
-        "Player-1-AAA", 463218, "210269", now + ch::seconds { 10 }));
+    run.dispatch(dot_kick_ability.first_cast);
+    EXPECT_EQ(run.count(MessageType::ShotCall), 0);
 
-    std::size_t shotcalls = 0;
-    std::optional<EngineMessage> last_message;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        if (message.type == MessageType::ShotCall) {
-            ++shotcalls;
-            last_message = message;
-        }
-    });
-
-    // The stale prediction at now+8500ms is discarded when its turn comes.
-    engine.dispatch_due(now + ch::milliseconds { 8500 });
-    EXPECT_EQ(shotcalls, 0u);
-    EXPECT_FALSE(last_message.has_value());
-
-    // The resynced occurrence is due one cooldown after the actual cast.
-    engine.dispatch_due(now + ch::milliseconds { 31700 });
-    EXPECT_EQ(shotcalls, 1u);
-    ASSERT_TRUE(last_message.has_value());
-    EXPECT_EQ(last_message->origin, CallOrigin::Resync);
-    EXPECT_EQ(last_message->due, now + ch::milliseconds { 34200 });
+    run.dispatch(resynced_cast - default_call_lead);
+    EXPECT_EQ(run.count(MessageType::ShotCall), 1);
+    EXPECT_EQ(run.messages.at(0).origin, CallOrigin::Resync);
+    EXPECT_EQ(run.messages.at(0).due, run.start + resynced_cast);
 }
 
 TEST(Engine, ResyncEarlierCastMovesNextCall)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    constexpr auto resynced_cast = 7s + dot_kick_ability.cooldown;
+    ChallengeRun run;
+    run.enemy_event(EventType::SpellCastStart, dot_kick_ability);
+    run.enemy_casts(dot_kick_ability, 7s);
 
-    const std::string enemy_guid = "Creature-0-0-0-0-210269-ABC";
-    engine.handle_event(make_event(
-        EventType::SpellCastStart, enemy_guid, "Mob", ENEMY_FLAG, "Player-1-AAA", 463218, "210269", now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, enemy_guid, "Mob", ENEMY_FLAG,
-        "Player-1-AAA", 463218, "210269", now + ch::seconds { 7 }));
+    run.dispatch(dot_kick_ability.first_cast);
+    EXPECT_EQ(run.count(MessageType::ShotCall), 0);
 
-    std::size_t shotcalls = 0;
-    std::optional<EngineMessage> last_message;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        if (message.type == MessageType::ShotCall) {
-            ++shotcalls;
-            last_message = message;
-        }
-    });
-
-    engine.dispatch_due(now + ch::milliseconds { 8500 });
-    EXPECT_EQ(shotcalls, 0u);
-    engine.dispatch_due(now + ch::milliseconds { 28700 });
-    EXPECT_EQ(shotcalls, 1u);
-    ASSERT_TRUE(last_message.has_value());
-    EXPECT_EQ(last_message->origin, CallOrigin::Resync);
-    EXPECT_EQ(last_message->due, now + ch::milliseconds { 31200 });
+    run.dispatch(resynced_cast - default_call_lead);
+    EXPECT_EQ(run.count(MessageType::ShotCall), 1);
+    EXPECT_EQ(run.messages.at(0).origin, CallOrigin::Resync);
+    EXPECT_EQ(run.messages.at(0).due, run.start + resynced_cast);
 }
 
 TEST(Engine, InterruptResyncsInterruptedSpell)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    constexpr auto resynced_cast = 2s + kick_ability.cooldown;
+    ChallengeRun run;
+    run.enemy_casts(kick_ability);
+    CombatEvent interrupt;
+    interrupt.type                 = EventType::SpellInterrupt;
+    interrupt.source_name          = "Kicker";
+    interrupt.source_guid          = "Player-1-AAA";
+    interrupt.target_guid          = enemy_guid(kick_ability);
+    interrupt.spell_id             = wind_shear;
+    interrupt.interrupted_spell_id = kick_ability.spell_id;
+    run.handle(interrupt, 2s);
 
-    const std::string enemy_guid = "Creature-0-0-0-0-216293-ABC";
-    engine.handle_event(make_event(
-        EventType::SpellCastSuccess, enemy_guid, "Mob", ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
-
-    auto interrupt                 = make_event(EventType::SpellInterrupt, "Player-1-AAA", "Kicker", 0x0, enemy_guid,
-        57994, "", now + ch::seconds { 2 });
-    interrupt.interrupted_spell_id = 434793;
-    engine.handle_event(interrupt);
-
-    std::optional<EngineMessage> last_message;
-    engine.set_shotcall_callback(
-        [&](const EngineMessage& message) { last_message = message; });
-
-    // The original prediction at now+4000ms is stale; the interrupted ability is rescheduled.
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 4000 }), 0u);
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 16400 }), 1u);
-    ASSERT_TRUE(last_message.has_value());
-    EXPECT_EQ(last_message->origin, CallOrigin::Resync);
-    EXPECT_EQ(last_message->due, now + ch::milliseconds { 18900 });
+    EXPECT_EQ(run.dispatch(kick_ability.first_cast), 0u);
+    EXPECT_EQ(run.dispatch(resynced_cast - default_call_lead), 1u);
+    EXPECT_EQ(run.messages.at(0).origin, CallOrigin::Resync);
+    EXPECT_EQ(run.messages.at(0).due, run.start + resynced_cast);
 }
 
 TEST(Engine, UnknownSpellDoesNotDisturbSchedule)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.enemy_casts(kick_ability);
+    auto unknown_ability     = kick_ability;
+    unknown_ability.spell_id = unknown_id;
+    run.enemy_event(EventType::SpellCastStart, unknown_ability, 2s);
 
-    const std::string enemy_guid = "Creature-0-0-0-0-216293-ABC";
-    engine.handle_event(make_event(
-        EventType::SpellCastSuccess, enemy_guid, "Mob", ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
-    engine.handle_event(make_event(EventType::SpellCastStart, enemy_guid, "Mob", ENEMY_FLAG,
-        "Player-1-AAA", 999999, "216293", now + ch::seconds { 2 }));
-
-    std::optional<EngineMessage> last_message;
-    engine.set_shotcall_callback(
-        [&](const EngineMessage& message) { last_message = message; });
-
-    // The original prediction is untouched and fires at its lead boundary.
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 1500 }), 1u);
-    ASSERT_TRUE(last_message.has_value());
-    EXPECT_EQ(last_message->origin, CallOrigin::Prediction);
-    EXPECT_EQ(last_message->due, now + ch::milliseconds { 4000 });
+    EXPECT_EQ(run.dispatch(first_announcement(kick_ability)), 1u);
+    EXPECT_EQ(run.messages.at(0).origin, CallOrigin::Prediction);
+    EXPECT_EQ(run.messages.at(0).due, run.start + kick_ability.first_cast);
 }
 
 TEST(Engine, SpokenText_UsesKickAndStopTemplates)
 {
     {
-        ShotCallEngine engine;
-        auto now = ch::system_clock::now();
-        engine.handle_event(make_challenge_start(now));
-        engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-            "Player-1-BBB", 6673, "", now));
-        engine.handle_event(make_event(EventType::SpellCastStart, "Creature-0-0-0-0-210269-ABC", "Mob",
-            ENEMY_FLAG, "Player-1-AAA", 463218, "210269", now));
-
-        std::string callout;
-        engine.set_shotcall_callback(
-            [&](const EngineMessage& message) { callout = message.text; });
-
-        EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 6000 }), 1u);
-        EXPECT_EQ(callout, "Tank kick DoT soon");
+        ChallengeRun run;
+        run.player_casts(tank, battle_shout);
+        run.enemy_event(EventType::SpellCastStart, dot_kick_ability);
+        EXPECT_EQ(run.dispatch(first_announcement(dot_kick_ability)), 1u);
+        EXPECT_EQ(run.last_text(), "Tank kick DoT soon");
     }
     {
-        ShotCallEngine engine;
-        auto now = ch::system_clock::now();
-        engine.handle_event(make_challenge_start(now));
-        engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-            "Player-1-BBB", 6673, "", now));
-        engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-164557-ABC", "Mob",
-            ENEMY_FLAG, "Player-1-AAA", 326409, "164557", now));
-
-        std::string callout;
-        engine.set_shotcall_callback(
-            [&](const EngineMessage& message) { callout = message.text; });
-
-        EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 6400 }), 1u);
-        EXPECT_EQ(callout, "Tank stop AOE soon");
+        ChallengeRun run;
+        run.player_casts(tank, battle_shout);
+        run.enemy_casts(stop_ability);
+        EXPECT_EQ(run.dispatch(first_announcement(stop_ability)), 1u);
+        EXPECT_EQ(run.last_text(), "Tank stop AOE soon");
     }
     {
-        ShotCallEngine engine;
-        auto now = ch::system_clock::now();
-        engine.handle_event(make_challenge_start(now));
-        engine.handle_event(make_event(EventType::SpellCastStart, "Creature-0-0-0-0-210269-ABC", "Mob",
-            ENEMY_FLAG, "Player-1-AAA", 463218, "210269", now));
-
-        std::string callout;
-        engine.set_shotcall_callback(
-            [&](const EngineMessage& message) { callout = message.text; });
-
-        EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 6000 }), 1u);
-        EXPECT_NE(callout.find("this one is going off"), std::string::npos);
-        EXPECT_NE(callout.find("DoT"), std::string::npos);
-        EXPECT_NE(callout.find("soon"), std::string::npos);
+        ChallengeRun run;
+        run.enemy_event(EventType::SpellCastStart, dot_kick_ability);
+        EXPECT_EQ(run.dispatch(first_announcement(dot_kick_ability)), 1u);
+        EXPECT_TRUE(run.last_text().contains(no_assignee_phrase));
+        EXPECT_TRUE(run.last_text().contains("DoT"));
+        EXPECT_TRUE(run.last_text().contains("soon"));
     }
 }
 
-// ==================== Assignment quality ====================
-
 TEST(Engine, InterruptCooldownsTrackIndividualSpells)
 {
-    // Solar Beam's 60s cooldown must not put Skull Bash on cooldown.
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-DRU", "Druid", PLAYER_FLAG,
-        "Player-1-BBB", 1126, "", now)); // Mark of the Wild identifies Druid
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-DRU", "Druid", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 78675, "", now)); // Solar Beam
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
+    ChallengeRun run;
+    run.player_casts(druid, mark_of_the_wild);
+    run.player_casts(druid, solar_beam);
+    run.enemy_casts(kick_ability);
 
-    EngineMessage dispatched;
-    engine.set_shotcall_callback([&](const EngineMessage& message) { dispatched = message; });
-
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 1500 }), 1u);
-    ASSERT_TRUE(dispatched.assignment.has_value());
-    EXPECT_EQ(dispatched.assignment->spell_id, 106839);
-    EXPECT_EQ(dispatched.assignment->spell_name, "Skull Bash");
+    EXPECT_EQ(run.dispatch(first_announcement(kick_ability)), 1u);
+    ASSERT_TRUE(run.messages.at(0).assignment.has_value());
+    EXPECT_EQ(run.messages.at(0).assignment->spell_id, skull_bash);
+    EXPECT_EQ(run.messages.at(0).assignment->spell_name, "Skull Bash");
 }
 
 TEST(Engine, SkullBashCooldownDoesNotBlockSolarBeam)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-DRU", "Druid", PLAYER_FLAG,
-        "Player-1-BBB", 1126, "", now)); // Mark of the Wild identifies Druid
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-DRU", "Druid", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 106839, "", now)); // Skull Bash
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
+    ChallengeRun run;
+    run.player_casts(druid, mark_of_the_wild);
+    run.player_casts(druid, skull_bash);
+    run.enemy_casts(kick_ability);
 
-    EngineMessage dispatched;
-    engine.set_shotcall_callback([&](const EngineMessage& message) { dispatched = message; });
-
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 1500 }), 1u);
-    ASSERT_TRUE(dispatched.assignment.has_value());
-    EXPECT_EQ(dispatched.assignment->spell_id, 78675);
-    EXPECT_EQ(dispatched.assignment->spell_name, "Solar Beam");
-}
-
-// Returns the interrupt assigned to a player who has just cast a spell, or an empty string.
-std::string interrupt_assigned_after_cast(int spec_id, int cast_spell_id)
-{
-    ShotCallEngine engine;
-    const auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_combatant_info("Player-1-AAA", spec_id, now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Player", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", cast_spell_id, "", now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
-
-    std::string assigned;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        assigned = message.assignment ? message.assignment->spell_name : "";
-    });
-    engine.dispatch_due(now + ch::milliseconds { 1500 });
-    return assigned;
+    EXPECT_EQ(run.dispatch(first_announcement(kick_ability)), 1u);
+    ASSERT_TRUE(run.messages.at(0).assignment.has_value());
+    EXPECT_EQ(run.messages.at(0).assignment->spell_id, solar_beam);
+    EXPECT_EQ(run.messages.at(0).assignment->spell_name, "Solar Beam");
 }
 
 TEST(Engine, PlayerIsAssignedTheInterruptOfTheirSpec)
@@ -1405,428 +957,256 @@ TEST(Engine, PlayerIsAssignedTheInterruptOfTheirSpec)
     const auto interrupt_for
         = [](int spec_id) { return interrupt_assigned_after_cast(spec_id, unrelated_spell); };
 
-    EXPECT_EQ(interrupt_for(253), "Counter Shot");
-    EXPECT_EQ(interrupt_for(254), "Counter Shot");
-    EXPECT_EQ(interrupt_for(255), "Muzzle");
-    EXPECT_EQ(interrupt_for(102), "Solar Beam");
-    EXPECT_EQ(interrupt_for(103), "Skull Bash");
-    EXPECT_EQ(interrupt_for(104), "Skull Bash");
-    EXPECT_EQ(interrupt_for(105), "Skull Bash");
-    EXPECT_EQ(interrupt_for(258), "Silence");
+    EXPECT_EQ(interrupt_for(spec_id_of("Beast Mastery Hunter")), "Counter Shot");
+    EXPECT_EQ(interrupt_for(spec_id_of("Marksmanship Hunter")), "Counter Shot");
+    EXPECT_EQ(interrupt_for(spec_id_of("Survival Hunter")), "Muzzle");
+    EXPECT_EQ(interrupt_for(spec_id_of("Balance Druid")), "Solar Beam");
+    EXPECT_EQ(interrupt_for(spec_id_of("Feral Druid")), "Skull Bash");
+    EXPECT_EQ(interrupt_for(spec_id_of("Guardian Druid")), "Skull Bash");
+    EXPECT_EQ(interrupt_for(spec_id_of("Restoration Druid")), "Skull Bash");
+    EXPECT_EQ(interrupt_for(spec_id_of("Shadow Priest")), "Silence");
 }
 
 TEST(Engine, HolyAndDisciplinePriestsAreNotAskedToInterrupt)
 {
-    constexpr int flash_heal = 2061;
-    EXPECT_EQ(interrupt_assigned_after_cast(256, flash_heal), "");
-    EXPECT_EQ(interrupt_assigned_after_cast(257, flash_heal), "");
+    EXPECT_EQ(interrupt_assigned_after_cast(spec_id_of("Discipline Priest"), flash_heal), "");
+    EXPECT_EQ(interrupt_assigned_after_cast(spec_id_of("Holy Priest"), flash_heal), "");
 }
 
 TEST(Engine, HunterInterruptOnCooldownIsNotAssigned)
 {
-    constexpr int counter_shot = 147362;
-    constexpr int muzzle       = 187707;
-    EXPECT_EQ(interrupt_assigned_after_cast(253, counter_shot), "");
-    EXPECT_EQ(interrupt_assigned_after_cast(254, counter_shot), "");
-    EXPECT_EQ(interrupt_assigned_after_cast(255, muzzle), "");
+    EXPECT_EQ(interrupt_assigned_after_cast(spec_id_of("Beast Mastery Hunter"), counter_shot), "");
+    EXPECT_EQ(interrupt_assigned_after_cast(spec_id_of("Marksmanship Hunter"), counter_shot), "");
+    EXPECT_EQ(interrupt_assigned_after_cast(spec_id_of("Survival Hunter"), muzzle), "");
 }
 
+// The first assignment reserves Pummel for three seconds after its call is due, which
+// covers the second enemy's cast but not the third's.
 TEST(Engine, ReservationPreventsImmediateReassignment)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now)); // Warrior
+    ChallengeRun run;
+    run.player_casts(tank, battle_shout);
+    run.enemy_casts(kick_ability, 0s, "A");
+    run.enemy_casts(kick_ability, 1s, "B");
+    run.enemy_casts(kick_ability, 4s, "C");
 
-    // Three enemies due at now+4000, now+5000, and now+8000ms.
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-A", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-B", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now + ch::seconds { 1 }));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-C", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now + ch::seconds { 4 }));
+    EXPECT_EQ(run.dispatch(first_announcement(kick_ability)), 1u);
+    ASSERT_EQ(run.messages.size(), 1u);
+    ASSERT_TRUE(run.messages[0].assignment.has_value());
 
-    std::vector<EngineMessage> messages;
-    engine.set_shotcall_callback([&](const EngineMessage& message) { messages.push_back(message); });
+    EXPECT_EQ(run.dispatch(1s + first_announcement(kick_ability)), 1u);
+    ASSERT_EQ(run.messages.size(), 2u);
+    EXPECT_FALSE(run.messages[1].assignment.has_value());
 
-    // First call: Tank is assigned and reserved until now+7000ms.
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 1500 }), 1u);
-    ASSERT_EQ(messages.size(), 1u);
-    ASSERT_TRUE(messages[0].assignment.has_value());
-
-    // Second call at now+5000ms is inside the reservation: no assignee.
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 2500 }), 1u);
-    ASSERT_EQ(messages.size(), 2u);
-    EXPECT_FALSE(messages[1].assignment.has_value());
-
-    // Third call at now+8000ms is past the reservation: Tank is available again.
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 5500 }), 1u);
-    ASSERT_EQ(messages.size(), 3u);
-    ASSERT_TRUE(messages[2].assignment.has_value());
+    EXPECT_EQ(run.dispatch(4s + first_announcement(kick_ability)), 1u);
+    ASSERT_EQ(run.messages.size(), 3u);
+    ASSERT_TRUE(run.messages[2].assignment.has_value());
 }
 
+// The second call comes after the reservation ends but before Pummel's real cooldown does.
 TEST(Engine, RealCastOverwritesReservation)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now)); // Warrior
+    ChallengeRun run;
+    run.player_casts(tank, battle_shout);
+    run.enemy_casts(kick_ability, 0s, "A");
 
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-A", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
+    EXPECT_EQ(run.dispatch(first_announcement(kick_ability)), 1u);
+    ASSERT_EQ(run.messages.size(), 1u);
+    ASSERT_TRUE(run.messages[0].assignment.has_value());
 
-    std::vector<EngineMessage> messages;
-    engine.set_shotcall_callback([&](const EngineMessage& message) { messages.push_back(message); });
+    run.player_casts(tank, pummel, 5s);
+    run.enemy_casts(kick_ability, 4s, "C");
 
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 1500 }), 1u);
-    ASSERT_EQ(messages.size(), 1u);
-    ASSERT_TRUE(messages[0].assignment.has_value());
-
-    // The real Pummel cast replaces the reservation with its 15s cooldown.
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 6552, "", now + ch::seconds { 5 }));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-C", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now + ch::seconds { 4 }));
-
-    // At now+8000ms only the reservation would be over; the real cast keeps
-    // Pummel on cooldown until now+20000ms.
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 5500 }), 1u);
-    ASSERT_EQ(messages.size(), 2u);
-    EXPECT_FALSE(messages[1].assignment.has_value());
+    EXPECT_EQ(run.dispatch(4s + first_announcement(kick_ability)), 1u);
+    ASSERT_EQ(run.messages.size(), 2u);
+    EXPECT_FALSE(run.messages[1].assignment.has_value());
 }
 
+// Both players are ready again by the call; the one ready first wins despite GUID order.
 TEST(Engine, LruChoosesEarliestReadyPlayer)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "AAA", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-BBB", "BBB", PLAYER_FLAG,
-        "Player-1-AAA", 6673, "", now));
+    ChallengeRun run;
+    run.player_casts(tank, battle_shout);
+    run.player_casts(healer, battle_shout);
+    run.player_casts(healer, pummel, 1s);
+    run.player_casts(tank, pummel, 2s);
+    run.enemy_casts(kick_ability, 14s);
 
-    // BBB's Pummel comes back one second earlier than AAA's.
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-BBB", "BBB", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 6552, "", now + ch::seconds { 1 }));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "AAA", PLAYER_FLAG,
-        "Creature-0-0-0-0-999-0", 6552, "", now + ch::seconds { 2 }));
-
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now + ch::seconds { 14 }));
-
-    EngineMessage dispatched;
-    engine.set_shotcall_callback([&](const EngineMessage& message) { dispatched = message; });
-
-    // The call is due at now+18000ms; both players are ready, but BBB has been
-    // ready longer, so it wins despite AAA sorting first by GUID.
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 15500 }), 1u);
-    ASSERT_TRUE(dispatched.assignment.has_value());
-    EXPECT_EQ(dispatched.assignment->player_guid, "Player-1-BBB");
-    EXPECT_EQ(dispatched.assignment->player_name, "BBB");
+    EXPECT_EQ(run.dispatch(14s + first_announcement(kick_ability)), 1u);
+    ASSERT_TRUE(run.messages.at(0).assignment.has_value());
+    EXPECT_EQ(run.messages.at(0).assignment->player_guid, healer.guid);
+    EXPECT_EQ(run.messages.at(0).assignment->player_name, healer.name);
 }
 
 TEST(Engine, LruTieBreaksByGuidOrder)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "AAA", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-BBB", "BBB", PLAYER_FLAG,
-        "Player-1-AAA", 6673, "", now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
+    ChallengeRun run;
+    run.player_casts(tank, battle_shout);
+    run.player_casts(healer, battle_shout);
+    run.enemy_casts(kick_ability);
 
-    EngineMessage dispatched;
-    engine.set_shotcall_callback([&](const EngineMessage& message) { dispatched = message; });
-
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 1500 }), 1u);
-    ASSERT_TRUE(dispatched.assignment.has_value());
-    EXPECT_EQ(dispatched.assignment->player_guid, "Player-1-AAA");
+    EXPECT_EQ(run.dispatch(first_announcement(kick_ability)), 1u);
+    ASSERT_TRUE(run.messages.at(0).assignment.has_value());
+    EXPECT_EQ(run.messages.at(0).assignment->player_guid, tank.guid);
 }
 
 TEST(Engine, DeadPlayerIsSkippedForAssignment)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "AAA", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-BBB", "BBB", PLAYER_FLAG,
-        "Player-1-AAA", 6673, "", now));
-    engine.handle_event(
-        make_event(EventType::UnitDied, "", "", 0, "Player-1-AAA", 0, "", now + ch::seconds { 1 }));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
+    ChallengeRun run;
+    run.player_casts(tank, battle_shout);
+    run.player_casts(healer, battle_shout);
+    run.dies(tank.guid, 1s);
+    run.enemy_casts(kick_ability);
 
-    EngineMessage dispatched;
-    engine.set_shotcall_callback([&](const EngineMessage& message) { dispatched = message; });
-
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 1500 }), 1u);
-    ASSERT_TRUE(dispatched.assignment.has_value());
-    EXPECT_EQ(dispatched.assignment->player_guid, "Player-1-BBB");
+    EXPECT_EQ(run.dispatch(first_announcement(kick_ability)), 1u);
+    ASSERT_TRUE(run.messages.at(0).assignment.has_value());
+    EXPECT_EQ(run.messages.at(0).assignment->player_guid, healer.guid);
 }
-
-// ==================== Delivery messages ====================
 
 TEST(Engine, EngineMessage_ShotCallFieldsArePopulated)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now));
-    engine.handle_event(make_event(EventType::SpellCastStart, "Creature-0-0-0-0-210269-ABC", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 463218, "210269", now));
+    ChallengeRun run;
+    run.player_casts(tank, battle_shout);
+    run.enemy_event(EventType::SpellCastStart, dot_kick_ability);
 
-    std::vector<EngineMessage> messages;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        messages.push_back(message);
-    });
+    EXPECT_EQ(run.dispatch(first_announcement(dot_kick_ability)), 1u);
+    ASSERT_EQ(run.messages.size(), 1u);
 
-    EXPECT_EQ(engine.dispatch_due(now + ch::milliseconds { 6000 }), 1u);
-    ASSERT_EQ(messages.size(), 1u);
-
-    const EngineMessage& message = messages[0];
+    const EngineMessage& message = run.messages[0];
     EXPECT_EQ(message.type, MessageType::ShotCall);
     EXPECT_EQ(message.text, "Tank kick DoT soon");
     EXPECT_EQ(message.enemy_guid, "Creature-0-0-0-0-210269-ABC");
     EXPECT_EQ(message.mechanic, "kick");
-    EXPECT_EQ(message.spell_id, 463218);
-    EXPECT_EQ(message.due, now + ch::milliseconds { 8500 });
+    EXPECT_EQ(message.spell_id, dot_kick_ability.spell_id);
+    EXPECT_EQ(message.due, run.start + dot_kick_ability.first_cast);
     EXPECT_EQ(message.origin, CallOrigin::Prediction);
     EXPECT_GT(message.call_id, 0u);
     ASSERT_TRUE(message.assignment.has_value());
-    EXPECT_EQ(message.assignment->player_guid, "Player-1-AAA");
+    EXPECT_EQ(message.assignment->player_guid, tank.guid);
     EXPECT_EQ(message.assignment->spell_name, "Pummel");
 }
 
 TEST(Engine, EngineMessage_CallIdsIncrease)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-A", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-B", "Mob",
-        ENEMY_FLAG, "Player-1-AAA", 434793, "216293", now + ch::seconds { 1 }));
+    ChallengeRun run;
+    run.player_casts(tank, battle_shout);
+    run.enemy_casts(kick_ability, 0s, "A");
+    run.enemy_casts(kick_ability, 1s, "B");
 
-    std::vector<EngineMessage> messages;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        messages.push_back(message);
-    });
-
-    engine.dispatch_due(now + ch::milliseconds { 1500 });
-    engine.dispatch_due(now + ch::milliseconds { 2500 });
-    ASSERT_EQ(messages.size(), 2u);
-    EXPECT_LT(messages[0].call_id, messages[1].call_id);
+    run.dispatch(first_announcement(kick_ability));
+    run.dispatch(1s + first_announcement(kick_ability));
+    ASSERT_EQ(run.messages.size(), 2u);
+    EXPECT_LT(run.messages[0].call_id, run.messages[1].call_id);
 }
 
 TEST(Engine, PartyStatus_EmittedAfterInterval)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now)); // one identified of an expected five
+    ChallengeRun run;
+    run.player_casts(tank, battle_shout);
 
-    std::vector<EngineMessage> messages;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        messages.push_back(message);
-    });
+    run.dispatch(default_party_status_interval - 1ms);
+    EXPECT_TRUE(run.messages.empty());
 
-    // The default interval is 25s and nothing is emitted before it.
-    engine.dispatch_due(now + ch::milliseconds { 24999 });
-    EXPECT_TRUE(messages.empty());
-
-    engine.dispatch_due(now + ch::milliseconds { 25000 });
-    ASSERT_EQ(messages.size(), 1u);
-    EXPECT_EQ(messages[0].type, MessageType::PartyStatus);
-    EXPECT_EQ(messages[0].text,
+    run.dispatch(default_party_status_interval);
+    ASSERT_EQ(run.messages.size(), 1u);
+    EXPECT_EQ(run.messages[0].type, MessageType::PartyStatus);
+    EXPECT_EQ(run.messages[0].text,
         "1/5 players identified. Use your class ability to identify yourself. (enable advanced "
         "combat logging for automatic detection)");
 
-    // Emitted at most once per interval.
-    engine.dispatch_due(now + ch::milliseconds { 25001 });
-    EXPECT_EQ(messages.size(), 1u);
-    engine.dispatch_due(now + ch::milliseconds { 50000 });
-    EXPECT_EQ(messages.size(), 2u);
+    run.dispatch(default_party_status_interval + 1ms);
+    EXPECT_EQ(run.messages.size(), 1u);
+    run.dispatch(2 * default_party_status_interval);
+    EXPECT_EQ(run.messages.size(), 2u);
 }
 
 TEST(Engine, PartyStatus_StopsWhenIdentifiedMatchesExpectedAndResetsOnRunEnd)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
-
-    // Five identified players with no snapshot: identified == expected == 5.
-    for (int i = 0; i < 5; ++i) {
-        const std::string guid = "Player-1-" + std::to_string(i);
-        engine.handle_event(make_event(EventType::SpellCastSuccess, guid, "P" + std::to_string(i),
-            PLAYER_FLAG, "Player-1-BBB", 6673, "", now));
+    ChallengeRun run;
+    for (int player = 0; player < 5; ++player) {
+        const std::string guid = "Player-1-" + std::to_string(player);
+        run.player_casts({ guid, "P" }, battle_shout);
     }
+    run.dispatch(30s);
+    EXPECT_TRUE(run.messages.empty());
 
-    std::vector<EngineMessage> messages;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        messages.push_back(message);
-    });
+    run.handle(EventType::ChallengeModeEnd, 31s);
+    run.handle(EventType::ChallengeModeStart, 32s);
+    run.player_casts({ "Player-2-AAA", "Solo" }, battle_shout, 32s);
 
-    engine.dispatch_due(now + ch::milliseconds { 30000 });
-    EXPECT_TRUE(messages.empty());
-
-    // A new run keeps class knowledge but only one player is current.
-    engine.handle_event(
-        make_event(EventType::ChallengeModeEnd, "", "", 0, "", 0, "", now + ch::seconds { 31 }));
-    const auto key_two = now + ch::seconds { 32 };
-    engine.handle_event(make_challenge_start(key_two));
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-2-AAA", "Solo", PLAYER_FLAG,
-        "Player-2-BBB", 6673, "", key_two));
-
-    engine.dispatch_due(key_two + ch::milliseconds { 24999 });
-    EXPECT_TRUE(messages.empty());
-    engine.dispatch_due(key_two + ch::milliseconds { 25000 });
-    ASSERT_EQ(messages.size(), 1u);
-    EXPECT_EQ(messages[0].text.find("1/5"), 0u);
+    run.dispatch(32s + default_party_status_interval - 1ms);
+    EXPECT_TRUE(run.messages.empty());
+    run.dispatch(32s + default_party_status_interval);
+    ASSERT_EQ(run.messages.size(), 1u);
+    EXPECT_TRUE(run.messages[0].text.starts_with("1/5"));
 }
 
 TEST(Engine, PartyStatus_IntervalIsClamped)
 {
-    {
-        ShotCallEngine engine { { .party_status_interval = ch::milliseconds { 1000 } } };
-        auto now = ch::system_clock::now();
-        engine.handle_event(make_challenge_start(now));
-        engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-            "Player-1-BBB", 6673, "", now));
+    const auto expect_interval = [](ch::milliseconds requested, ch::milliseconds actual) {
+        ChallengeRun run { { .party_status_interval = requested } };
+        run.player_casts(tank, battle_shout);
 
-        int statuses = 0;
-        engine.set_shotcall_callback([&](const EngineMessage& message) {
-            if (message.type == MessageType::PartyStatus) {
-                ++statuses;
-            }
-        });
+        run.dispatch(actual - 1ms);
+        EXPECT_EQ(run.count(MessageType::PartyStatus), 0) << requested;
+        run.dispatch(actual);
+        EXPECT_EQ(run.count(MessageType::PartyStatus), 1) << requested;
+    };
 
-        // Below the minimum, the interval is clamped to 20s.
-        engine.dispatch_due(now + ch::milliseconds { 19999 });
-        EXPECT_EQ(statuses, 0);
-        engine.dispatch_due(now + ch::milliseconds { 20000 });
-        EXPECT_EQ(statuses, 1);
-    }
-    {
-        ShotCallEngine engine { { .party_status_interval = ch::milliseconds { 45000 } } };
-        auto now = ch::system_clock::now();
-        engine.handle_event(make_challenge_start(now));
-        engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-            "Player-1-BBB", 6673, "", now));
-
-        int statuses = 0;
-        engine.set_shotcall_callback([&](const EngineMessage& message) {
-            if (message.type == MessageType::PartyStatus) {
-                ++statuses;
-            }
-        });
-
-        // Above the maximum, the interval is clamped to 30s.
-        engine.dispatch_due(now + ch::milliseconds { 29999 });
-        EXPECT_EQ(statuses, 0);
-        engine.dispatch_due(now + ch::milliseconds { 30000 });
-        EXPECT_EQ(statuses, 1);
-    }
+    expect_interval(1s, 20s);
+    expect_interval(45s, 30s);
 }
 
 TEST(Engine, PartyStatus_NotEmittedWhileIdle)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now)); // identified, but no run is active
+    Scenario scenario;
+    scenario.player_casts(tank, battle_shout);
 
-    int statuses = 0;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        if (message.type == MessageType::PartyStatus) {
-            ++statuses;
-        }
-    });
-
-    engine.dispatch_due(now + ch::seconds { 60 });
-    EXPECT_EQ(statuses, 0);
+    scenario.dispatch(60s);
+    EXPECT_EQ(scenario.count(MessageType::PartyStatus), 0);
 }
 
 TEST(Engine, PartyStatus_OmitsAdvancedLoggingNoteWhenEnabled)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_challenge_start(now));
+    ChallengeRun run;
+    run.log_version(true);
+    run.player_casts(tank, battle_shout);
 
-    auto version             = make_event(EventType::CombatLogVersion, "", "", 0, "", 0, "", now);
-    version.advanced_logging = true;
-    engine.handle_event(version);
-    engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now));
-
-    EngineMessage status;
-    int statuses = 0;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        if (message.type == MessageType::PartyStatus) {
-            ++statuses;
-            status = message;
-        }
-    });
-
-    engine.dispatch_due(now + ch::milliseconds { 25000 });
-    EXPECT_EQ(statuses, 1);
-    EXPECT_EQ(status.text, "1/5 players identified. Use your class ability to identify yourself.");
+    run.dispatch(default_party_status_interval);
+    EXPECT_EQ(run.count(MessageType::PartyStatus), 1);
+    EXPECT_EQ(run.last_text(),
+        "1/5 players identified. Use your class ability to identify yourself.");
 }
-
-// ==================== Strict party size ====================
 
 TEST(Engine, StrictPartySize_EncounterWithFewerPlayersSetsViolation)
 {
-    ShotCallEngine engine { { .strict_party_size = true } };
-    auto now = ch::system_clock::now();
+    Scenario short_party { { .strict_party_size = true } };
+    short_party.start_encounter(3);
+    EXPECT_TRUE(short_party.engine.strict_party_violation());
 
-    engine.handle_event(make_encounter_start(3, now));
-    EXPECT_TRUE(engine.strict_party_violation());
-
-    ShotCallEngine valid { { .strict_party_size = true } };
-    valid.handle_event(make_encounter_start(5, now));
-    EXPECT_FALSE(valid.strict_party_violation());
+    Scenario full_party { { .strict_party_size = true } };
+    full_party.start_encounter(5);
+    EXPECT_FALSE(full_party.engine.strict_party_violation());
 }
 
 TEST(Engine, StrictPartySize_SnapshotWithFewerPlayersSetsViolation)
 {
-    auto now = ch::system_clock::now();
+    const auto snapshot_violates = [](std::size_t party_size) {
+        ChallengeRun run { { .strict_party_size = true } };
+        for (const int spec_id : full_party_specs | std::views::take(party_size)) {
+            run.combatant_info("Player-1-" + std::to_string(spec_id), spec_id);
+        }
+        run.player_casts({ "Player-1-65", "A" }, battle_shout, 1ms);
+        return run.engine.strict_party_violation();
+    };
 
-    ShotCallEngine short_party { { .strict_party_size = true } };
-    short_party.handle_event(make_challenge_start(now));
-    short_party.handle_event(make_combatant_info("Player-1-A", 65, now));
-    short_party.handle_event(make_combatant_info("Player-1-B", 252, now));
-    short_party.handle_event(make_combatant_info("Player-1-C", 73, now));
-    short_party.handle_event(make_combatant_info("Player-1-D", 262, now));
-    // A non-COMBATANT_INFO event finalizes the snapshot.
-    short_party.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-A", "A", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now + ch::milliseconds { 1 }));
-    EXPECT_TRUE(short_party.strict_party_violation());
-
-    ShotCallEngine full_party { { .strict_party_size = true } };
-    full_party.handle_event(make_challenge_start(now));
-    full_party.handle_event(make_combatant_info("Player-1-A", 65, now));
-    full_party.handle_event(make_combatant_info("Player-1-B", 252, now));
-    full_party.handle_event(make_combatant_info("Player-1-C", 73, now));
-    full_party.handle_event(make_combatant_info("Player-1-D", 262, now));
-    full_party.handle_event(make_combatant_info("Player-1-E", 267, now));
-    full_party.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-A", "A", PLAYER_FLAG,
-        "Player-1-BBB", 6673, "", now + ch::milliseconds { 1 }));
-    EXPECT_FALSE(full_party.strict_party_violation());
+    EXPECT_TRUE(snapshot_violates(4));
+    EXPECT_FALSE(snapshot_violates(5));
 }
 
 TEST(Engine, StrictPartySize_DisabledByDefault)
 {
-    ShotCallEngine engine;
-    auto now = ch::system_clock::now();
-    engine.handle_event(make_encounter_start(3, now));
-    EXPECT_FALSE(engine.strict_party_violation());
+    Scenario scenario;
+    scenario.start_encounter(3);
+    EXPECT_FALSE(scenario.engine.strict_party_violation());
 }

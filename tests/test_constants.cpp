@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <map>
 #include <optional>
@@ -10,7 +11,22 @@
 
 #include "constants.h"
 
-// --- get_class_from_identifying_spells ---
+using namespace std::chrono_literals;
+
+namespace {
+
+constexpr int unknown_id = 999999;
+
+void expect_ability(std::span<const Constants::PlayerAbility> table, int id, std::string_view name,
+    std::chrono::seconds cooldown)
+{
+    const auto* ability = Constants::find_by_id(table, id);
+    ASSERT_NE(ability, nullptr) << name;
+    EXPECT_EQ(ability->name, name);
+    EXPECT_EQ(ability->cooldown, cooldown) << name;
+}
+
+}
 
 TEST(Constants, IdentifyingSpell_BattleShout_Warrior)
 {
@@ -49,7 +65,7 @@ TEST(Constants, IdentifyingSpell_LastEntry)
 
 TEST(Constants, IdentifyingSpell_UnknownReturnsEmpty)
 {
-    EXPECT_EQ(Constants::get_class_from_spell(999999), "");
+    EXPECT_EQ(Constants::get_class_from_spell(unknown_id), "");
 }
 
 TEST(Constants, IdentifyingSpell_ZeroReturnsEmpty)
@@ -61,8 +77,6 @@ TEST(Constants, IdentifyingSpell_NegativeReturnsEmpty)
 {
     EXPECT_EQ(Constants::get_class_from_spell(-1), "");
 }
-
-// --- is_battle_rez ---
 
 TEST(Constants, BattleRez_RecognizesEachClassSpell)
 {
@@ -79,10 +93,8 @@ TEST(Constants, BattleRez_RecognizesEachClassSpell)
 TEST(Constants, BattleRez_UnknownReturnsFalse)
 {
     EXPECT_FALSE(Constants::is_battle_rez(0));
-    EXPECT_FALSE(Constants::is_battle_rez(999999));
+    EXPECT_FALSE(Constants::is_battle_rez(unknown_id));
 }
-
-// --- is_tracked_enemy / enemy_data ---
 
 TEST(Constants, TrackedEnemy_KnownNPC)
 {
@@ -125,13 +137,9 @@ TEST(Constants, EnemyData_TableIsValid)
 
 TEST(Constants, EnemyData_KickRowsMatchPreviousInterruptableRows)
 {
-    int kick_rows = 0;
-    for (const auto& row : Constants::enemy_data) {
-        if (row.mechanic == Constants::Mechanic::Kick) {
-            ++kick_rows;
-        }
-    }
-    EXPECT_EQ(kick_rows, 14);
+    EXPECT_EQ(std::ranges::count(Constants::enemy_data, Constants::Mechanic::Kick,
+                  &Constants::EnemySpellProfile::mechanic),
+        14);
 }
 
 TEST(Constants, EnemyData_MechanicMapping)
@@ -144,17 +152,21 @@ TEST(Constants, EnemyData_MechanicMapping)
         }
         return std::optional<Constants::Mechanic> { };
     };
+    constexpr int volatile_keg      = 463218;
+    constexpr int thrash            = 326409;
+    constexpr int arcing_energy     = 1221483;
+    constexpr int arcane_slash      = 1235368;
+    constexpr int volatile_ejection = 1226111;
+    constexpr int tormenting_ray    = 431364;
 
-    EXPECT_EQ(mechanic_for("210269", 463218), Constants::Mechanic::Kick);
-    EXPECT_EQ(mechanic_for("164557", 326409), Constants::Mechanic::Stun);
-    EXPECT_EQ(mechanic_for("234957", 1221483), Constants::Mechanic::Dispel);
-    EXPECT_EQ(mechanic_for("242631", 1235368), Constants::Mechanic::TankHit);
-    EXPECT_EQ(mechanic_for("236995", 1226111), Constants::Mechanic::Movement);
-    EXPECT_EQ(mechanic_for("214761", 431364), Constants::Mechanic::Awareness);
+    EXPECT_EQ(mechanic_for("210269", volatile_keg), Constants::Mechanic::Kick);
+    EXPECT_EQ(mechanic_for("164557", thrash), Constants::Mechanic::Stun);
+    EXPECT_EQ(mechanic_for("234957", arcing_energy), Constants::Mechanic::Dispel);
+    EXPECT_EQ(mechanic_for("242631", arcane_slash), Constants::Mechanic::TankHit);
+    EXPECT_EQ(mechanic_for("236995", volatile_ejection), Constants::Mechanic::Movement);
+    EXPECT_EQ(mechanic_for("214761", tormenting_ray), Constants::Mechanic::Awareness);
     EXPECT_FALSE(mechanic_for("000000", 1).has_value());
 }
-
-// --- find_by_id ---
 
 TEST(Constants, Spec_FixturePlayers)
 {
@@ -173,52 +185,42 @@ TEST(Constants, Spec_FixturePlayers)
 
 TEST(Constants, FindById_UnknownReturnsNull)
 {
-    EXPECT_EQ(Constants::find_by_id(Constants::specs, 999999), nullptr);
+    EXPECT_EQ(Constants::find_by_id(Constants::specs, unknown_id), nullptr);
     EXPECT_EQ(Constants::find_by_id(Constants::specs, 0), nullptr);
-    EXPECT_EQ(Constants::find_by_id(Constants::interrupts, 999999), nullptr);
-    EXPECT_EQ(Constants::find_by_id(Constants::crowd_controls, 999999), nullptr);
+    EXPECT_EQ(Constants::find_by_id(Constants::interrupts, unknown_id), nullptr);
+    EXPECT_EQ(Constants::find_by_id(Constants::crowd_controls, unknown_id), nullptr);
 }
-
-// --- get_class_from_spell ---
 
 TEST(Constants, ClassFromInterruptSpell_Known)
 {
-    EXPECT_EQ(Constants::get_class_from_spell(6552), "Warrior");
-    EXPECT_EQ(Constants::get_class_from_spell(57994), "Shaman");
+    constexpr int pummel     = 6552;
+    constexpr int wind_shear = 57994;
+    EXPECT_EQ(Constants::get_class_from_spell(pummel), "Warrior");
+    EXPECT_EQ(Constants::get_class_from_spell(wind_shear), "Shaman");
 }
 
 TEST(Constants, ClassFromInterruptSpell_UnknownReturnsEmpty)
 {
-    EXPECT_EQ(Constants::get_class_from_spell(999999), "");
+    EXPECT_EQ(Constants::get_class_from_spell(unknown_id), "");
     EXPECT_EQ(Constants::get_class_from_spell(0), "");
 }
 
 TEST(Constants, ClassFromCcSpell_Known)
 {
-    EXPECT_EQ(Constants::get_class_from_spell(46968), "Warrior");
-    EXPECT_EQ(Constants::get_class_from_spell(179057), "Demon Hunter");
+    constexpr int shockwave  = 46968;
+    constexpr int chaos_nova = 179057;
+    EXPECT_EQ(Constants::get_class_from_spell(shockwave), "Warrior");
+    EXPECT_EQ(Constants::get_class_from_spell(chaos_nova), "Demon Hunter");
 }
 
 TEST(Constants, ClassFromCcSpell_UnknownReturnsEmpty)
 {
-    EXPECT_EQ(Constants::get_class_from_spell(999999), "");
+    EXPECT_EQ(Constants::get_class_from_spell(unknown_id), "");
     EXPECT_EQ(Constants::get_class_from_spell(0), "");
-}
-
-// --- interrupts / crowd_controls ---
-
-void expect_ability(std::span<const Constants::PlayerAbility> table, int id, std::string_view name,
-    std::chrono::seconds cooldown)
-{
-    const auto* ability = Constants::find_by_id(table, id);
-    ASSERT_NE(ability, nullptr) << name;
-    EXPECT_EQ(ability->name, name);
-    EXPECT_EQ(ability->cooldown, cooldown) << name;
 }
 
 TEST(Constants, Interrupts_NamesAndCooldowns)
 {
-    using namespace std::chrono_literals;
     expect_ability(Constants::interrupts, 6552, "Pummel", 15s);
     expect_ability(Constants::interrupts, 57994, "Wind Shear", 12s);
     expect_ability(Constants::interrupts, 2139, "Counterspell", 24s);
@@ -230,7 +232,6 @@ TEST(Constants, Interrupts_NamesAndCooldowns)
 
 TEST(Constants, CrowdControls_UseTheIdOfTheCast)
 {
-    using namespace std::chrono_literals;
     expect_ability(Constants::crowd_controls, 122, "Frost Nova", 30s);
     expect_ability(Constants::crowd_controls, 207167, "Blinding Sleet", 60s);
     expect_ability(Constants::crowd_controls, 108199, "Gorefiend's Grasp", 90s);
@@ -244,7 +245,6 @@ TEST(Constants, CrowdControls_UseTheIdOfTheCast)
 
 TEST(Constants, CrowdControls_CooldownsOfPatch11_2_7)
 {
-    using namespace std::chrono_literals;
     expect_ability(Constants::crowd_controls, 179057, "Chaos Nova", 45s);
     expect_ability(Constants::crowd_controls, 207684, "Sigil of Misery", 120s);
     expect_ability(Constants::crowd_controls, 116844, "Ring of Peace", 45s);
@@ -266,13 +266,18 @@ TEST(Constants, CrowdControls_LimitedToTheirSpecs)
         }
         return names;
     };
-    using Names = std::set<std::string_view>;
+    using Names                    = std::set<std::string_view>;
+    constexpr int gorefiends_grasp = 108199;
+    constexpr int sigil_of_silence = 202137;
+    constexpr int sigil_of_chains  = 202138;
+    constexpr int sundering        = 197214;
+    constexpr int thunderstorm     = 51490;
 
-    EXPECT_EQ(specs_that_can_use(108199), Names { "Blood Death Knight" });
-    EXPECT_EQ(specs_that_can_use(202137), Names { "Vengeance Demon Hunter" });
-    EXPECT_EQ(specs_that_can_use(202138), Names { "Vengeance Demon Hunter" });
-    EXPECT_EQ(specs_that_can_use(197214), Names { "Enhancement Shaman" });
-    EXPECT_EQ(specs_that_can_use(51490).size(), 3u);
+    EXPECT_EQ(specs_that_can_use(gorefiends_grasp), Names { "Blood Death Knight" });
+    EXPECT_EQ(specs_that_can_use(sigil_of_silence), Names { "Vengeance Demon Hunter" });
+    EXPECT_EQ(specs_that_can_use(sigil_of_chains), Names { "Vengeance Demon Hunter" });
+    EXPECT_EQ(specs_that_can_use(sundering), Names { "Enhancement Shaman" });
+    EXPECT_EQ(specs_that_can_use(thunderstorm).size(), 3u);
 }
 
 TEST(Constants, InterruptsAndCrowdControlsShareNoSpell)

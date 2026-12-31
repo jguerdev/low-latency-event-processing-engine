@@ -11,6 +11,7 @@
 #include "line_reader.h"
 
 namespace fs = std::filesystem;
+using namespace std::chrono_literals;
 
 namespace {
 
@@ -19,7 +20,7 @@ class TempDirectory {
 public:
     TempDirectory()
     {
-        std::string path_template = (fs::temp_directory_path() / "shotcaller_test_XXXXXX").string();
+        std::string path_template = fs::temp_directory_path() / "shotcaller_test_XXXXXX";
         if (mkdtemp(path_template.data()) == nullptr) {
             throw std::system_error(errno, std::generic_category(), "mkdtemp");
         }
@@ -40,11 +41,11 @@ private:
 
 void write_file(const fs::path& path, const std::string& contents)
 {
-    std::ofstream file(path);
+    std::ofstream file { path };
     file << contents;
 }
 
-} // namespace
+}
 
 TEST(Lifecycle, SelectLatestLog_ChoosesNewestWoWLog)
 {
@@ -55,11 +56,10 @@ TEST(Lifecycle, SelectLatestLog_ChoosesNewestWoWLog)
     write_file(newer, "newer\n");
 
     const auto now = fs::file_time_type::clock::now();
-    fs::last_write_time(older, now - std::chrono::hours { 2 });
-    fs::last_write_time(newer, now - std::chrono::hours { 1 });
+    fs::last_write_time(older, now - 2h);
+    fs::last_write_time(newer, now - 1h);
 
     EXPECT_EQ(select_latest_log(directory.path().string()), newer.string());
-    // An up-to-date current path is returned unchanged.
     EXPECT_EQ(select_latest_log(directory.path().string(), newer.string()), newer.string());
 }
 
@@ -72,7 +72,7 @@ TEST(Lifecycle, SelectLatestLog_IgnoresOtherFiles)
     write_file(log, "log\n");
 
     const auto now = fs::file_time_type::clock::now();
-    fs::last_write_time(unrelated, now + std::chrono::hours { 1 });
+    fs::last_write_time(unrelated, now + 1h);
 
     EXPECT_EQ(select_latest_log(directory.path().string()), log.string());
 }
