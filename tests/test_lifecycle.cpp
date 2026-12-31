@@ -10,7 +10,6 @@
 
 #include "line_reader.h"
 
-namespace ch = std::chrono;
 namespace fs = std::filesystem;
 
 namespace {
@@ -115,8 +114,7 @@ TEST(Lifecycle, MonitorFile_ReplayHandlesEveryLineUntilStrictViolation)
         "not a combat log line\n"
         "6/14/2025 18:05:58.129-4  ENCOUNTER_START,2900,\"Brewmaster Aldryr\",8,3,2661\r\n");
 
-    ShotCallEngine engine { ch::milliseconds { 2500 }, ch::milliseconds { 1000 },
-        ch::milliseconds { 3000 }, ch::milliseconds { 25000 }, true };
+    ShotCallEngine engine { { .strict_party_size = true } };
     monitor_file(directory.path().string(), log.string(), engine, std::stop_token { }, true);
 
     EXPECT_TRUE(engine.party_status().in_run);

@@ -1,7 +1,6 @@
 // Entry point. Resolves the combat log, then tail-follows it while the
 // scheduler runs on a background thread until a stop signal arrives.
 
-#include <chrono>
 #include <csignal>
 #include <fstream>
 #include <iostream>
@@ -12,8 +11,6 @@
 #include "line_reader.h"
 #include "line_writer.h"
 #include "socket_sender.h"
-
-namespace ch = std::chrono;
 
 namespace {
 
@@ -73,8 +70,7 @@ int main(int argc, char* argv[])
     auto file_writer   = make_shotcall_writer(output_file);
     auto socket_sender = make_socket_sender();
 
-    ShotCallEngine engine { ch::milliseconds { 2500 }, ch::milliseconds { 1000 },
-        ch::milliseconds { 3000 }, ch::milliseconds { 25000 }, strict_party_size };
+    ShotCallEngine engine { { .strict_party_size = strict_party_size } };
     engine.set_shotcall_callback([file_writer, socket_sender](const EngineMessage& message) {
         file_writer(message);
         socket_sender(message);

@@ -47,7 +47,7 @@ struct Assignment {
     std::string player_guid;
     std::string player_name;
     int spell_id = 0;
-    std::string spell_name;
+    std::string_view spell_name;
 };
 
 enum class MessageType : std::uint8_t { ShotCall,
@@ -57,7 +57,7 @@ struct EngineMessage {
     MessageType type = MessageType::ShotCall;
     std::string text;
     std::string enemy_guid;
-    std::string mechanic;
+    std::string_view mechanic;
     int spell_id = 0;
     TimePoint due;
     std::uint64_t call_id = 0;
@@ -69,7 +69,7 @@ using MessageCallback = std::function<void(const EngineMessage&)>;
 
 struct Player {
     std::string name;
-    std::string class_name;
+    std::string_view class_name;
     int spec_id = 0;
     std::map<int, AbilityState> interrupts;
     std::map<int, AbilityState> crowd_control;
@@ -85,17 +85,21 @@ struct PartyStatus {
     bool in_run           = false;
 };
 
+// call_lead is how early a call may fire; late_grace is how late it may fire;
+// reservation_window reserves an assigned ability after dispatch;
+// party_status_interval is clamped to 20-30 seconds; strict_party_size reports
+// boundaries with fewer than five players instead of pausing.
+struct EngineOptions {
+    std::chrono::milliseconds call_lead { 2500 };
+    std::chrono::milliseconds late_grace { 1000 };
+    std::chrono::milliseconds reservation_window { 3000 };
+    std::chrono::milliseconds party_status_interval { 25000 };
+    bool strict_party_size = false;
+};
+
 class ShotCallEngine {
 public:
-    // call_lead is how early a call may fire; late_grace is how late it may
-    // fire; reservation_window reserves an assigned ability after dispatch;
-    // party_status_interval is clamped to 20-30 seconds; strict_party_size
-    // reports boundaries with fewer than five players instead of pausing.
-    explicit ShotCallEngine(std::chrono::milliseconds call_lead = std::chrono::milliseconds { 2500 },
-        std::chrono::milliseconds late_grace                    = std::chrono::milliseconds { 1000 },
-        std::chrono::milliseconds reservation_window            = std::chrono::milliseconds { 3000 },
-        std::chrono::milliseconds party_status_interval         = std::chrono::milliseconds { 25000 },
-        bool strict_party_size                                  = false);
+    explicit ShotCallEngine(EngineOptions options = { });
     void handle_event(const CombatEvent& event);
     // Sets the function that receives each message, called without the engine lock held.
     // Set it before any other thread uses the engine.
@@ -127,8 +131,8 @@ private:
     // Starts collecting the COMBATANT_INFO records that follow a boundary.
     void begin_roster_snapshot_locked(TimePoint started_at);
     void reset_roster_snapshot_locked();
-    // Records the snapshot once its window closes or another event follows.
-    void finalize_roster_snapshot_if_due_locked(TimePoint now, bool event_followed);
+    // Records the pending snapshot, if any.
+    void finalize_roster_snapshot_locked();
     bool in_active_run_locked() const;
     bool player_in_current_run_locked(const std::string& guid, const Player& player) const;
     PartyStatus party_status_locked() const;
@@ -144,6 +148,8 @@ private:
     // Picks a player for a kick or stop and keeps their ability reserved for it.
     std::optional<Assignment> assign_player_locked(const ScheduledShotCall& call);
 
+    // Returns the tracked enemy's ability with this spell ID, or nullptr.
+    EnemyAbility* find_enemy_ability_locked(const std::string& enemy_guid, int spell_id);
     void track_enemy_locked(const CombatEvent& event);
     // Restarts the ability's timeline from a cast; does nothing for unknown enemies or spells.
     void resync_ability_locked(const std::string& enemy_guid, int spell_id, TimePoint cast_time);
@@ -160,11 +166,7 @@ private:
     void wake_scheduler_locked();
     std::optional<TimePoint> next_actionable_time_locked() const;
 
-    const std::chrono::milliseconds call_lead_;
-    const std::chrono::milliseconds late_grace_;
-    const std::chrono::milliseconds reservation_window_;
-    const std::chrono::milliseconds party_status_interval_;
-    const bool strict_party_size_;
+    const EngineOptions options_;
     MessageCallback shotcall_callback_;
 
     mutable std::mutex mtx_;
@@ -178,12 +180,11 @@ private:
     std::set<std::string> dead_enemies_;
     std::set<std::string> run_roster_;
     std::multimap<TimePoint, ScheduledShotCall> shot_call_queue_;
-    bool challenge_active_        = false;
-    bool encounter_active_        = false;
-    bool party_size_ok_           = true;
-    bool roster_snapshot_known_   = false;
-    bool roster_snapshot_pending_ = false;
-    TimePoint roster_snapshot_started_at_;
+    bool challenge_active_      = false;
+    bool encounter_active_      = false;
+    bool party_size_ok_         = true;
+    bool roster_snapshot_known_ = false;
+    std::optional<TimePoint> pending_snapshot_since_;
     bool advanced_logging_ = false;
     TimePoint run_started_at_;
     int current_zone_id_ = 0;
