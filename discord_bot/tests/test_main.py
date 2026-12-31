@@ -31,18 +31,21 @@ def test_status_task_survives_garbage_collection(monkeypatch):
 
 
 def test_generate_audio_returns_the_synthesized_wav(monkeypatch):
+    frame_count = 100
+    bytes_per_sample = 2
+
     def synthesize_silence(text, wav_file):
         wav_file.setnchannels(1)
-        wav_file.setsampwidth(2)
+        wav_file.setsampwidth(bytes_per_sample)
         wav_file.setframerate(22050)
-        wav_file.writeframes(bytes(200))
+        wav_file.writeframes(bytes(frame_count * bytes_per_sample))
 
     voice = create_autospec(PiperVoice, instance=True)
     voice.synthesize_wav.side_effect = synthesize_silence
     monkeypatch.setattr(main, "load_voice", lambda name: voice)
 
     with wave.open(io.BytesIO(main.generate_audio("kick DoT soon"))) as audio:
-        assert audio.getnframes() == 100
+        assert audio.getnframes() == frame_count
 
 
 def test_voice_command_lists_and_selects_installed_voices(monkeypatch, tmp_path):
@@ -69,9 +72,9 @@ def test_playback_continues_after_a_failed_callout(monkeypatch):
             spoken.set()
 
         monkeypatch.setattr(main, "play_tts", fail_then_speak)
-        monkeypatch.setattr(main, "tts_queue", asyncio.Queue())
-        main.tts_queue.put_nowait({"text": "fails"})
-        main.tts_queue.put_nowait({"text": "speaks"})
+        monkeypatch.setattr(main, "callout_queue", asyncio.Queue())
+        main.callout_queue.put_nowait("fails")
+        main.callout_queue.put_nowait("speaks")
         consumer = asyncio.create_task(main.playback_consumer())
         await asyncio.wait_for(spoken.wait(), timeout=1)
         consumer.cancel()
@@ -111,7 +114,8 @@ def test_listener_survives_an_oversized_message(monkeypatch):
         server = await asyncio.start_server(main.receive_messages, "127.0.0.1", 0)
         address = server.sockets[0].getsockname()
 
-        for frame in (b"x" * 200_000, b'{"type":"party_status","text":"3/5"}\n'):
+        oversized_message = b"x" * 200_000
+        for frame in (oversized_message, b'{"type":"party_status","text":"3/5"}\n'):
             _, writer = await asyncio.open_connection(*address)
             writer.write(frame)
             writer.write_eof()

@@ -1,5 +1,3 @@
-"""Lets tests import the bot modules without real credentials."""
-
 import os
 import sys
 from pathlib import Path
