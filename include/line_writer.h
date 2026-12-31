@@ -14,6 +14,6 @@ std::string open_output_file(std::ofstream& file);
 
 // Returns a callback that writes one audit line per message; status lines are
 // prefixed with STATUS so they are easy to filter.
-std::function<void(const EngineMessage&)> make_shotcall_writer(std::ofstream& file);
+MessageCallback make_shotcall_writer(std::ofstream& file);
 
 #endif // SHOTCALLERCPP_LINE_WRITER_H
