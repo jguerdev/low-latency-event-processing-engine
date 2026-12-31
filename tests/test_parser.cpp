@@ -1,14 +1,16 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <string>
+#include <string_view>
 
 #include "parser.h"
 
 namespace ch = std::chrono;
+using namespace std::chrono_literals;
 
 namespace {
 
-// Literal records from sample_logs/combat_log_large.txt (Cinderbrew Meadery).
 constexpr const char* COMBAT_LOG_VERSION_LINE
     = R"(6/14/2025 18:01:13.780-4  COMBAT_LOG_VERSION,22,ADVANCED_LOG_ENABLED,1,BUILD_VERSION,11.1.5,PROJECT_ID,1)";
 constexpr const char* ZONE_CHANGE_LINE
@@ -34,105 +36,77 @@ constexpr const char* ENCOUNTER_END_LINE
 constexpr const char* PLAYER_DEATH_LINE
     = R"(6/14/2025 18:23:23.553-4  UNIT_DIED,0000000000000000,nil,0x80000000,0x80000000,Player-11-0E99A7E4,"Lilrawb-Tichondrius-US",0x512,0x0,0)";
 
-// Builds a raw combat-log line matching the WoW format.
-std::string make_line(const std::string& timestamp, const std::string& event_type,
-    const std::string& source_guid, const std::string& source_name, const std::string& source_flags,
-    const std::string& target_guid, int spell_id, const std::string& spell_name = "\"Spell\"")
+// The fields of a synthetic cast line, for cases that captured lines don't cover.
+struct CastLine {
+    std::string event_name  = "SPELL_CAST_SUCCESS";
+    std::string source_guid = "Player-1-ABC";
+    std::string source_name = "Healbot";
+    std::string target_guid = "Creature-0-0-0-0-216293-0";
+    std::string spell_id    = "6673";
+};
+
+std::string make_line(const CastLine& line)
 {
-    return timestamp + "  " + event_type + "," + source_guid + "," + source_name + "," + source_flags
-        + ",0x0," + target_guid + ",\"Target\",0x0,0x0," + std::to_string(spell_id) + ","
-        + spell_name;
+    return "1/15/2025 20:30:45.123+2  " + line.event_name + "," + line.source_guid + ",\""
+        + line.source_name + "\",0x511,0x0," + line.target_guid + ",\"Target\",0x0,0x0,"
+        + line.spell_id + ",\"Spell\"";
 }
 
-ch::system_clock::time_point utc_time(int year, ch::month month, int day, ch::hours hour,
-    ch::minutes minute, ch::seconds second, ch::milliseconds millisecond = ch::milliseconds { 0 })
+// Parses a line that must be valid; a malformed one throws, which fails the test.
+CombatEvent parse_valid(std::string_view line)
 {
-    return ch::system_clock::time_point { ch::sys_days { ch::year { year } / month
-               / ch::day { static_cast<unsigned>(day) } } }
-    + hour + minute + second + millisecond;
+    return parse_line(line).value();
 }
 
-} // namespace
-
-// ==================== Common prefix and CSV handling ====================
+}
 
 TEST(Parser, StandardSpellCastSuccess)
 {
-    const std::string line = make_line("1/15/2025 20:30:45.123+2", "SPELL_CAST_SUCCESS",
-        "Player-1-ABC", "\"Healbot\"", "0x511", "Creature-0-0-0-0-216293-0", 6673,
-        "\"Battle Shout\"");
-
-    const auto event = parse_line(line);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->type, EventType::SpellCastSuccess);
-    EXPECT_EQ(event->source_name, "Healbot");
-    EXPECT_EQ(event->source_guid, "Player-1-ABC");
-    EXPECT_EQ(event->target_guid, "Creature-0-0-0-0-216293-0");
-    EXPECT_EQ(event->source_flags, 0x511U);
-    EXPECT_EQ(event->spell_id, 6673);
+    const CombatEvent event = parse_valid(make_line({ }));
+    EXPECT_EQ(event.type, EventType::SpellCastSuccess);
+    EXPECT_EQ(event.source_name, "Healbot");
+    EXPECT_EQ(event.source_guid, "Player-1-ABC");
+    EXPECT_EQ(event.target_guid, "Creature-0-0-0-0-216293-0");
+    EXPECT_EQ(event.source_flags, 0x511U);
+    EXPECT_EQ(event.spell_id, 6673);
 }
 
 TEST(Parser, CreatureSourceGUID_ExtractsNpcId)
 {
-    const std::string line = make_line("1/15/2025 20:30:45.123+2", "SPELL_CAST_SUCCESS",
-        "Creature-0-0-0-0-216293-0", "\"Mob\"", "0xa48", "Player-1-ABC", 434793, "\"AoE Barrage\"");
-
-    const auto event = parse_line(line);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->npc_id, "216293");
+    const std::string line = make_line({ .source_guid = "Creature-0-0-0-0-216293-0" });
+    EXPECT_EQ(parse_valid(line).npc_id, "216293");
 }
 
 TEST(Parser, PlayerSourceGUID_NpcIdEmpty)
 {
-    const std::string line = make_line("1/15/2025 20:30:45.123+2", "SPELL_CAST_SUCCESS",
-        "Player-1-ABC", "\"Healbot\"", "0x511", "Creature-0-0-0-0-216293-0", 6673, "\"Battle Shout\"");
-
-    const auto event = parse_line(line);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->npc_id, "");
+    EXPECT_EQ(parse_valid(make_line({ .source_guid = "Player-1-ABC" })).npc_id, "");
 }
 
 TEST(Parser, NameWithRealm_StripsRealm)
 {
-    const std::string line = make_line("1/15/2025 20:30:45.123+2", "SPELL_CAST_SUCCESS",
-        "Player-1-ABC", "\"Healbot-Proudmoore\"", "0x511", "Player-1-DEF", 1);
-
-    const auto event = parse_line(line);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->source_name, "Healbot");
+    const std::string line = make_line({ .source_name = "Healbot-Proudmoore" });
+    EXPECT_EQ(parse_valid(line).source_name, "Healbot");
 }
 
 TEST(Parser, NameWithoutRealm)
 {
-    const std::string line = make_line("1/15/2025 20:30:45.123+2", "SPELL_CAST_SUCCESS",
-        "Player-1-ABC", "\"Soloname\"", "0x511", "Player-1-DEF", 1);
-
-    const auto event = parse_line(line);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->source_name, "Soloname");
+    EXPECT_EQ(parse_valid(make_line({ .source_name = "Soloname" })).source_name, "Soloname");
 }
 
 TEST(Parser, QuotedCommaInName_KeepsLaterFieldsAligned)
 {
-    const std::string line = make_line("1/15/2025 20:30:45.123+2", "SPELL_CAST_SUCCESS",
-        "Player-1-ABC", "\"Smith, Agent\"", "0x511", "Player-1-DEF", 12345);
-
-    const auto event = parse_line(line);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->source_name, "Smith, Agent");
-    EXPECT_EQ(event->source_flags, 0x511U);
-    EXPECT_EQ(event->target_guid, "Player-1-DEF");
-    EXPECT_EQ(event->spell_id, 12345);
+    const CombatEvent event = parse_valid(make_line(
+        { .source_name = "Smith, Agent", .target_guid = "Player-1-DEF", .spell_id = "12345" }));
+    EXPECT_EQ(event.source_name, "Smith, Agent");
+    EXPECT_EQ(event.source_flags, 0x511U);
+    EXPECT_EQ(event.target_guid, "Player-1-DEF");
+    EXPECT_EQ(event.spell_id, 12345);
 }
 
 TEST(Parser, DoubledQuoteInName_IsUnescaped)
 {
-    const std::string line = make_line("1/15/2025 20:30:45.123+2", "SPELL_CAST_SUCCESS",
-        "Player-1-ABC", "\"Bob \"\"The\"\" Builder\"", "0x511", "Player-1-DEF", 1);
-
-    const auto event = parse_line(line);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->source_name, "Bob \"The\" Builder");
+    const std::string line = make_line({ .source_name = R"(Bob ""The"" Builder)" });
+    EXPECT_EQ(parse_valid(line).source_name, R"(Bob "The" Builder)");
 }
 
 TEST(Parser, EmptyLine_ReturnsNullopt)
@@ -147,128 +121,103 @@ TEST(Parser, TooFewFields_ReturnsNullopt)
 
 TEST(Parser, NonNumericSpellId_DefaultsToZero)
 {
-    std::string line = make_line("1/15/2025 20:30:45.123+2", "SPELL_CAST_SUCCESS", "Player-1-ABC",
-        "\"P\"", "0x511", "Player-1-DEF", 0);
-    const auto pos   = line.rfind(",0,");
-    line.replace(pos + 1, 1, "notanumber");
-
-    const auto event = parse_line(line);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->spell_id, 0);
+    EXPECT_EQ(parse_valid(make_line({ .spell_id = "notanumber" })).spell_id, 0);
 }
-
-// ==================== Real record layouts ====================
 
 TEST(Parser, UnitDiedCreatureRecord_HasTenFields)
 {
-    const auto event = parse_line(CREATURE_DEATH_LINE);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->type, EventType::UnitDied);
-    EXPECT_EQ(event->target_guid, "Creature-0-4218-2661-9671-217126-0001CDF1A1");
-    EXPECT_EQ(event->spell_id, 0);
+    const CombatEvent event = parse_valid(CREATURE_DEATH_LINE);
+    EXPECT_EQ(event.type, EventType::UnitDied);
+    EXPECT_EQ(event.target_guid, "Creature-0-4218-2661-9671-217126-0001CDF1A1");
+    EXPECT_EQ(event.spell_id, 0);
 }
 
 TEST(Parser, UnitDiedPlayerRecord_HasTenFields)
 {
-    const auto event = parse_line(PLAYER_DEATH_LINE);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->type, EventType::UnitDied);
-    EXPECT_EQ(event->target_guid, "Player-11-0E99A7E4");
-    EXPECT_EQ(event->target_name, "Lilrawb");
+    const CombatEvent event = parse_valid(PLAYER_DEATH_LINE);
+    EXPECT_EQ(event.type, EventType::UnitDied);
+    EXPECT_EQ(event.target_guid, "Player-11-0E99A7E4");
+    EXPECT_EQ(event.target_name, "Lilrawb");
 }
 
 TEST(Parser, SpellCastStart_463218)
 {
-    const auto event = parse_line(SPELL_CAST_START_LINE);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->type, EventType::SpellCastStart);
-    EXPECT_EQ(event->source_name, "Hired Muscle");
-    EXPECT_EQ(event->npc_id, "210269");
-    EXPECT_EQ(event->spell_id, 463218);
+    const CombatEvent event = parse_valid(SPELL_CAST_START_LINE);
+    EXPECT_EQ(event.type, EventType::SpellCastStart);
+    EXPECT_EQ(event.source_name, "Hired Muscle");
+    EXPECT_EQ(event.npc_id, "210269");
+    EXPECT_EQ(event.spell_id, 463218);
 }
 
 TEST(Parser, SpellCastSuccess_463218)
 {
-    const auto event = parse_line(SPELL_CAST_SUCCESS_LINE);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->type, EventType::SpellCastSuccess);
-    EXPECT_EQ(event->spell_id, 463218);
+    const CombatEvent event = parse_valid(SPELL_CAST_SUCCESS_LINE);
+    EXPECT_EQ(event.type, EventType::SpellCastSuccess);
+    EXPECT_EQ(event.spell_id, 463218);
 }
 
 TEST(Parser, SwingMissed_ParryYieldsZeroSpell)
 {
-    const auto event = parse_line(SWING_MISSED_LINE);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->type, EventType::SwingMissed);
-    EXPECT_EQ(event->npc_id, "210269");
-    EXPECT_EQ(event->spell_id, 0);
+    const CombatEvent event = parse_valid(SWING_MISSED_LINE);
+    EXPECT_EQ(event.type, EventType::SwingMissed);
+    EXPECT_EQ(event.npc_id, "210269");
+    EXPECT_EQ(event.spell_id, 0);
 }
 
 TEST(Parser, SpellInterrupt_RecordsInterruptedSpell)
 {
-    const auto event = parse_line(SPELL_INTERRUPT_LINE);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->type, EventType::SpellInterrupt);
-    EXPECT_EQ(event->spell_id, 57994);
-    EXPECT_EQ(event->interrupted_spell_id, 437721);
+    const CombatEvent event = parse_valid(SPELL_INTERRUPT_LINE);
+    EXPECT_EQ(event.type, EventType::SpellInterrupt);
+    EXPECT_EQ(event.spell_id, 57994);
+    EXPECT_EQ(event.interrupted_spell_id, 437721);
 }
-
-// ==================== Boundary and metadata records ====================
 
 TEST(Parser, ChallengeModeStart_InstanceAndKeystone)
 {
-    const auto event = parse_line(CHALLENGE_MODE_START_LINE);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->type, EventType::ChallengeModeStart);
-    EXPECT_EQ(event->instance_id, 2661);
-    EXPECT_EQ(event->keystone_level, 13);
+    const CombatEvent event = parse_valid(CHALLENGE_MODE_START_LINE);
+    EXPECT_EQ(event.type, EventType::ChallengeModeStart);
+    EXPECT_EQ(event.instance_id, 2661);
+    EXPECT_EQ(event.keystone_level, 13);
 }
 
 TEST(Parser, EncounterStart_EncounterGroupAndInstance)
 {
-    const auto event = parse_line(ENCOUNTER_START_LINE);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->type, EventType::EncounterStart);
-    EXPECT_EQ(event->encounter_id, 2900);
-    EXPECT_EQ(event->group_size, 5);
-    EXPECT_EQ(event->instance_id, 2661);
+    const CombatEvent event = parse_valid(ENCOUNTER_START_LINE);
+    EXPECT_EQ(event.type, EventType::EncounterStart);
+    EXPECT_EQ(event.encounter_id, 2900);
+    EXPECT_EQ(event.group_size, 5);
+    EXPECT_EQ(event.instance_id, 2661);
 }
 
 TEST(Parser, EncounterEnd_EncounterAndGroup)
 {
-    const auto event = parse_line(ENCOUNTER_END_LINE);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->type, EventType::EncounterEnd);
-    EXPECT_EQ(event->encounter_id, 2900);
-    EXPECT_EQ(event->group_size, 5);
+    const CombatEvent event = parse_valid(ENCOUNTER_END_LINE);
+    EXPECT_EQ(event.type, EventType::EncounterEnd);
+    EXPECT_EQ(event.encounter_id, 2900);
+    EXPECT_EQ(event.group_size, 5);
 }
 
 TEST(Parser, ZoneChange_InstanceId)
 {
-    const auto event = parse_line(ZONE_CHANGE_LINE);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->type, EventType::ZoneChange);
-    EXPECT_EQ(event->instance_id, 2661);
+    const CombatEvent event = parse_valid(ZONE_CHANGE_LINE);
+    EXPECT_EQ(event.type, EventType::ZoneChange);
+    EXPECT_EQ(event.instance_id, 2661);
 }
 
 TEST(Parser, CombatLogVersion_AdvancedLoggingEnabled)
 {
-    const auto event = parse_line(COMBAT_LOG_VERSION_LINE);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->type, EventType::CombatLogVersion);
-    EXPECT_TRUE(event->advanced_logging);
+    const CombatEvent event = parse_valid(COMBAT_LOG_VERSION_LINE);
+    EXPECT_EQ(event.type, EventType::CombatLogVersion);
+    EXPECT_TRUE(event.advanced_logging);
 }
-
-// ==================== COMBATANT_INFO ====================
 
 TEST(Parser, CombatantInfo_AnchorExtractsSpec)
 {
-    const auto event = parse_line(COMBATANT_INFO_LINE);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->type, EventType::CombatantInfo);
-    EXPECT_EQ(event->source_guid, "Player-3676-0CD71E8D");
-    EXPECT_EQ(event->source_name, "");
-    EXPECT_EQ(event->spec_id, 65);
+    const CombatEvent event = parse_valid(COMBATANT_INFO_LINE);
+    EXPECT_EQ(event.type, EventType::CombatantInfo);
+    EXPECT_EQ(event.source_guid, "Player-3676-0CD71E8D");
+    EXPECT_EQ(event.source_name, "");
+    EXPECT_EQ(event.spec_id, 65);
 }
 
 TEST(Parser, CombatantInfo_ExtraFieldBeforeTalentArray)
@@ -278,73 +227,54 @@ TEST(Parser, CombatantInfo_ExtraFieldBeforeTalentArray)
     ASSERT_NE(spec_pos, std::string::npos);
     line.insert(spec_pos + 1, "999,");
 
-    const auto event = parse_line(line);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->spec_id, 65);
+    const CombatEvent event = parse_valid(line);
+    EXPECT_EQ(event.spec_id, 65);
 }
 
 TEST(Parser, CombatantInfo_FallsBackToField24)
 {
-    std::string line = "1/15/2025 20:30:45.000+0  COMBATANT_INFO,Player-1-AAA";
-    for (int i = 0; i < 22; ++i) {
+    std::string line                     = "1/15/2025 20:30:45.000+0  COMBATANT_INFO,Player-1-AAA";
+    constexpr int first_field_after_guid = 2;
+    constexpr int spec_id_field          = 24;
+    for (int field = first_field_after_guid; field < spec_id_field; ++field) {
         line += ",0";
     }
     line += ",73";
 
-    const auto event = parse_line(line);
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->spec_id, 73);
+    const CombatEvent event = parse_valid(line);
+    EXPECT_EQ(event.spec_id, 73);
 }
-
-// ==================== Timestamps ====================
 
 TEST(Parser, Timestamp_NegativeOffset)
 {
-    const auto parsed = parse_timestamp("6/14/2025 18:03:38.808-4");
-    ASSERT_TRUE(parsed.has_value());
-    EXPECT_EQ(*parsed,
-        utc_time(2025, ch::June, 14, ch::hours { 22 }, ch::minutes { 3 }, ch::seconds { 38 },
-            ch::milliseconds { 808 }));
+    EXPECT_EQ(parse_timestamp("6/14/2025 18:03:38.808-4"),
+        ch::sys_days { 2025y / ch::June / 14 } + 22h + 3min + 38s + 808ms);
 }
 
 TEST(Parser, Timestamp_PositiveOffset)
 {
-    const auto parsed = parse_timestamp("1/15/2025 20:30:45.000+2");
-    ASSERT_TRUE(parsed.has_value());
-    EXPECT_EQ(*parsed,
-        utc_time(2025, ch::January, 15, ch::hours { 18 }, ch::minutes { 30 }, ch::seconds { 45 }));
+    EXPECT_EQ(parse_timestamp("1/15/2025 20:30:45.000+2"),
+        ch::sys_days { 2025y / ch::January / 15 } + 18h + 30min + 45s);
 }
 
 TEST(Parser, Timestamp_NegativeFiveOffset)
 {
-    const auto parsed = parse_timestamp("1/15/2025 20:30:45.000-5");
-    ASSERT_TRUE(parsed.has_value());
-    EXPECT_EQ(*parsed,
-        utc_time(2025, ch::January, 16, ch::hours { 1 }, ch::minutes { 30 }, ch::seconds { 45 }));
+    EXPECT_EQ(parse_timestamp("1/15/2025 20:30:45.000-5"),
+        ch::sys_days { 2025y / ch::January / 16 } + 1h + 30min + 45s);
 }
 
 TEST(Parser, Timestamp_HalfHourOffset)
 {
-    const auto parsed = parse_timestamp("6/14/2025 18:03:38.808+5.5");
-    ASSERT_TRUE(parsed.has_value());
-    EXPECT_EQ(*parsed,
-        utc_time(2025, ch::June, 14, ch::hours { 12 }, ch::minutes { 33 }, ch::seconds { 38 },
-            ch::milliseconds { 808 }));
+    EXPECT_EQ(parse_timestamp("6/14/2025 18:03:38.808+5.5"),
+        ch::sys_days { 2025y / ch::June / 14 } + 12h + 33min + 38s + 808ms);
 }
 
 TEST(Parser, Timestamp_OffsetRangeBounds)
 {
-    const auto minus_twelve = parse_timestamp("6/14/2025 18:03:38.808-12");
-    ASSERT_TRUE(minus_twelve.has_value());
-    EXPECT_EQ(*minus_twelve,
-        utc_time(2025, ch::June, 15, ch::hours { 6 }, ch::minutes { 3 }, ch::seconds { 38 },
-            ch::milliseconds { 808 }));
-
-    const auto plus_fourteen = parse_timestamp("6/14/2025 18:03:38.808+14");
-    ASSERT_TRUE(plus_fourteen.has_value());
-    EXPECT_EQ(*plus_fourteen,
-        utc_time(2025, ch::June, 14, ch::hours { 4 }, ch::minutes { 3 }, ch::seconds { 38 },
-            ch::milliseconds { 808 }));
+    EXPECT_EQ(parse_timestamp("6/14/2025 18:03:38.808-12"),
+        ch::sys_days { 2025y / ch::June / 15 } + 6h + 3min + 38s + 808ms);
+    EXPECT_EQ(parse_timestamp("6/14/2025 18:03:38.808+14"),
+        ch::sys_days { 2025y / ch::June / 14 } + 4h + 3min + 38s + 808ms);
 
     EXPECT_FALSE(parse_timestamp("6/14/2025 18:03:38.808-13").has_value());
     EXPECT_FALSE(parse_timestamp("6/14/2025 18:03:38.808+15").has_value());
@@ -380,9 +310,6 @@ TEST(Parser, Timestamp_OutOfRangeFieldsAreRejected)
 
 TEST(Parser, EventType_NamesTheEngineDoesNotUseAreOther)
 {
-    const auto event = parse_line(
-        make_line("6/14/2025 18:03:13.665-4", "SPELL_AURA_APPLIED", "Player-1-ABC", "\"Tank\"",
-            "0x511", "Creature-0-0-0-0-216293-0", 6673));
-    ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->type, EventType::Other);
+    const std::string line = make_line({ .event_name = "SPELL_AURA_APPLIED" });
+    EXPECT_EQ(parse_valid(line).type, EventType::Other);
 }

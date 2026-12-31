@@ -33,7 +33,7 @@ double median_nanoseconds_per_line(std::size_t line_count, const Work& work)
     return results[samples / 2];
 }
 
-} // namespace
+}
 
 // Measures parsing alone, then the full path from log line to serialized callout.
 int main(int argc, char* argv[])

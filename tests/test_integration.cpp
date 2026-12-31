@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
-#include <optional>
+#include <algorithm>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 
@@ -8,11 +9,8 @@
 #include "engine.h"
 #include "parser.h"
 
-namespace ch = std::chrono;
-
 namespace {
 
-// Literal records from sample_logs/combat_log_large.txt (Cinderbrew Meadery).
 constexpr const char* CHALLENGE_MODE_START_LINE
     = R"(6/14/2025 18:03:13.665-4  CHALLENGE_MODE_START,"Cinderbrew Meadery",2661,506,13,[9,10,147])";
 constexpr const char* SKYFURY_LINE
@@ -38,143 +36,93 @@ constexpr const char* HIRED_MUSCLE_DEATH_LINE
 constexpr const char* PLAYER_DEATH_LINE
     = R"(6/14/2025 18:23:23.553-4  UNIT_DIED,0000000000000000,nil,0x80000000,0x80000000,Player-11-0E99A7E4,"Lilrawb-Tichondrius-US",0x512,0x0,0)";
 
-// Looks up the first cast delay for a tracked ability so tests do not depend
-// on hard-coded enemy timings.
-std::optional<ch::milliseconds> first_cast_for(std::string_view npc_id, int spell_id)
+constexpr auto volatile_keg_first_cast
+    = std::ranges::find(Constants::enemy_data, "Volatile Keg", &Constants::EnemySpellProfile::spell_name)
+          ->first_cast;
+
+// Parses a line that must be valid; a malformed one throws, which fails the test.
+CombatEvent parse_valid(std::string_view line)
 {
-    for (const auto& entry : Constants::enemy_data) {
-        if (entry.npc_id == npc_id && entry.spell_id == spell_id) {
-            return entry.first_cast;
-        }
-    }
-    return std::nullopt;
+    return parse_line(line).value();
 }
 
-} // namespace
+// Feeds captured combat log lines to an engine and records the shotcalls it sends.
+struct LogReplay {
+    LogReplay()
+    {
+        engine.set_shotcall_callback([this](const EngineMessage& message) {
+            if (message.type == MessageType::ShotCall) {
+                ++shotcall_count;
+                last_callout = message.text;
+            }
+        });
+    }
+
+    void feed(std::initializer_list<std::string_view> lines)
+    {
+        for (const auto line : lines) {
+            engine.handle_event(parse_valid(line));
+        }
+    }
+
+    std::size_t dispatch_first_keg_after(std::string_view line)
+    {
+        return engine.dispatch_due(parse_valid(line).timestamp + volatile_keg_first_cast);
+    }
+
+    ShotCallEngine engine;
+    int shotcall_count = 0;
+    std::string last_callout;
+};
+
+}
 
 TEST(Integration, EnemyCast_QueuesCall)
 {
-    ShotCallEngine engine;
-    const auto challenge = parse_line(CHALLENGE_MODE_START_LINE);
-    const auto cast      = parse_line(HIRED_MUSCLE_CAST_LINE);
-    ASSERT_TRUE(challenge.has_value());
-    ASSERT_TRUE(cast.has_value());
-    const auto first_cast = first_cast_for("210269", 463218);
-    ASSERT_TRUE(first_cast.has_value());
+    LogReplay replay;
+    replay.feed({ CHALLENGE_MODE_START_LINE, HIRED_MUSCLE_CAST_LINE });
 
-    engine.handle_event(*challenge);
-    engine.handle_event(*cast);
-
-    int shotcalls = 0;
-    std::string callout;
-    engine.set_shotcall_callback([&](const EngineMessage& message) {
-        if (message.type == MessageType::ShotCall) {
-            ++shotcalls;
-            callout = message.text;
-        }
-    });
-
-    engine.dispatch_due(cast->timestamp + *first_cast);
-    EXPECT_EQ(shotcalls, 1);
-    EXPECT_FALSE(callout.empty());
+    replay.dispatch_first_keg_after(HIRED_MUSCLE_CAST_LINE);
+    EXPECT_EQ(replay.shotcall_count, 1);
+    EXPECT_FALSE(replay.last_callout.empty());
 }
 
 TEST(Integration, EnemyDeath_PurgesQueuedCalls)
 {
-    ShotCallEngine engine;
-    const auto challenge = parse_line(CHALLENGE_MODE_START_LINE);
-    const auto cast      = parse_line(HIRED_MUSCLE_CAST_LINE);
-    const auto death     = parse_line(HIRED_MUSCLE_DEATH_LINE);
-    ASSERT_TRUE(challenge.has_value());
-    ASSERT_TRUE(cast.has_value());
-    ASSERT_TRUE(death.has_value());
-    const auto first_cast = first_cast_for("210269", 463218);
-    ASSERT_TRUE(first_cast.has_value());
+    LogReplay replay;
+    replay.feed({ CHALLENGE_MODE_START_LINE, HIRED_MUSCLE_CAST_LINE, HIRED_MUSCLE_DEATH_LINE });
 
-    engine.handle_event(*challenge);
-    engine.handle_event(*cast);
-    engine.handle_event(*death);
-
-    int shotcalls = 0;
-    engine.set_shotcall_callback([&shotcalls](const EngineMessage& message) {
-        if (message.type == MessageType::ShotCall) {
-            ++shotcalls;
-        }
-    });
-
-    engine.dispatch_due(cast->timestamp + *first_cast);
-    EXPECT_EQ(shotcalls, 0);
+    replay.dispatch_first_keg_after(HIRED_MUSCLE_CAST_LINE);
+    EXPECT_EQ(replay.shotcall_count, 0);
 }
 
 TEST(Integration, PlayerDeath_MakesPlayerUnselectable)
 {
-    ShotCallEngine engine;
-    const auto skyfury     = parse_line(SKYFURY_LINE);
-    const auto challenge   = parse_line(CHALLENGE_MODE_START_LINE);
-    const auto combatant   = parse_line(COMBATANT_INFO_SHAMAN_LINE);
-    const auto first_cast  = parse_line(HIRED_MUSCLE_CAST_LINE);
-    const auto second_cast = parse_line(SECOND_HIRED_MUSCLE_CAST_LINE);
-    const auto death       = parse_line(PLAYER_DEATH_LINE);
-    ASSERT_TRUE(skyfury.has_value());
-    ASSERT_TRUE(challenge.has_value());
-    ASSERT_TRUE(combatant.has_value());
-    ASSERT_TRUE(first_cast.has_value());
-    ASSERT_TRUE(second_cast.has_value());
-    ASSERT_TRUE(death.has_value());
-    const auto first_cast_delay = first_cast_for("210269", 463218);
-    ASSERT_TRUE(first_cast_delay.has_value());
+    LogReplay replay;
+    replay.feed({ SKYFURY_LINE, CHALLENGE_MODE_START_LINE, COMBATANT_INFO_SHAMAN_LINE,
+        HIRED_MUSCLE_CAST_LINE });
+    EXPECT_EQ(replay.dispatch_first_keg_after(HIRED_MUSCLE_CAST_LINE), 1u);
+    EXPECT_TRUE(replay.last_callout.contains("Lilrawb"));
 
-    engine.handle_event(*skyfury);
-    engine.handle_event(*challenge);
-    engine.handle_event(*combatant);
-    engine.handle_event(*first_cast);
-
-    std::string callout;
-    engine.set_shotcall_callback([&callout](const EngineMessage& message) {
-        callout = message.text;
-    });
-
-    EXPECT_EQ(engine.dispatch_due(first_cast->timestamp + *first_cast_delay), 1u);
-    EXPECT_NE(callout.find("Lilrawb"), std::string::npos);
-
-    engine.handle_event(*death);
-    engine.handle_event(*second_cast);
-
-    EXPECT_EQ(engine.dispatch_due(second_cast->timestamp + *first_cast_delay), 1u);
-    EXPECT_NE(callout.find("this one is going off"), std::string::npos);
+    replay.feed({ PLAYER_DEATH_LINE, SECOND_HIRED_MUSCLE_CAST_LINE });
+    EXPECT_EQ(replay.dispatch_first_keg_after(SECOND_HIRED_MUSCLE_CAST_LINE), 1u);
+    EXPECT_TRUE(replay.last_callout.contains("this one is going off"));
 }
 
 TEST(Integration, CombatantInfoMakesPlayerAssignableWithoutAction)
 {
-    ShotCallEngine engine;
-    const auto challenge      = parse_line(CHALLENGE_MODE_START_LINE);
-    const auto combatant_info = parse_line(COMBATANT_INFO_PALADIN_LINE);
-    const auto cast           = parse_line(HIRED_MUSCLE_CAST_LINE);
-    ASSERT_TRUE(challenge.has_value());
-    ASSERT_TRUE(combatant_info.has_value());
-    ASSERT_TRUE(cast.has_value());
-    const auto first_cast = first_cast_for("210269", 463218);
-    ASSERT_TRUE(first_cast.has_value());
+    const CombatEvent combatant_info = parse_valid(COMBATANT_INFO_PALADIN_LINE);
+    EXPECT_EQ(combatant_info.source_guid, "Player-3676-0CD71E8D");
+    EXPECT_EQ(combatant_info.spec_id, 65);
 
-    EXPECT_EQ(combatant_info->source_guid, "Player-3676-0CD71E8D");
-    EXPECT_EQ(combatant_info->spec_id, 65);
+    LogReplay replay;
+    replay.feed({ CHALLENGE_MODE_START_LINE, COMBATANT_INFO_PALADIN_LINE, HIRED_MUSCLE_CAST_LINE });
 
-    engine.handle_event(*challenge);
-    engine.handle_event(*combatant_info);
-    engine.handle_event(*cast);
+    EXPECT_EQ(replay.dispatch_first_keg_after(HIRED_MUSCLE_CAST_LINE), 1u);
+    EXPECT_FALSE(replay.last_callout.contains("this one is going off"));
+    EXPECT_FALSE(replay.last_callout.contains("Bigchalupa"));
 
-    std::string callout;
-    engine.set_shotcall_callback([&callout](const EngineMessage& message) {
-        callout = message.text;
-    });
-
-    EXPECT_EQ(engine.dispatch_due(cast->timestamp + *first_cast), 1u);
-    // The Paladin is a valid assignee, so the fallback phrase must not appear.
-    // The name is still unknown at this point and must not be invented.
-    EXPECT_EQ(callout.find("this one is going off"), std::string::npos);
-    EXPECT_EQ(callout.find("Bigchalupa"), std::string::npos);
-
-    const PartyStatus status = engine.party_status();
+    const PartyStatus status = replay.engine.party_status();
     EXPECT_TRUE(status.roster_known);
     EXPECT_EQ(status.identified, 1);
     EXPECT_EQ(status.expected, 1);
@@ -182,62 +130,25 @@ TEST(Integration, CombatantInfoMakesPlayerAssignableWithoutAction)
 
 TEST(Integration, NameLearnedFromEnemyEventTargetingPlayer)
 {
-    ShotCallEngine engine;
-    const auto challenge      = parse_line(CHALLENGE_MODE_START_LINE);
-    const auto combatant_info = parse_line(COMBATANT_INFO_PALADIN_LINE);
-    const auto damage         = parse_line(HIRED_MUSCLE_DAMAGE_LINE);
-    ASSERT_TRUE(challenge.has_value());
-    ASSERT_TRUE(combatant_info.has_value());
-    ASSERT_TRUE(damage.has_value());
-    const auto first_cast = first_cast_for("210269", 463218);
-    ASSERT_TRUE(first_cast.has_value());
+    LogReplay replay;
+    replay.feed({ CHALLENGE_MODE_START_LINE, COMBATANT_INFO_PALADIN_LINE, HIRED_MUSCLE_DAMAGE_LINE });
 
-    engine.handle_event(*challenge);
-    engine.handle_event(*combatant_info);
-    engine.handle_event(*damage);
-
-    std::string callout;
-    engine.set_shotcall_callback([&callout](const EngineMessage& message) {
-        callout = message.text;
-    });
-
-    EXPECT_EQ(engine.dispatch_due(damage->timestamp + *first_cast), 1u);
-    EXPECT_NE(callout.find("Bigchalupa"), std::string::npos);
+    EXPECT_EQ(replay.dispatch_first_keg_after(HIRED_MUSCLE_DAMAGE_LINE), 1u);
+    EXPECT_TRUE(replay.last_callout.contains("Bigchalupa"));
 }
 
 TEST(Integration, ChallengeRosterSnapshotCompletes)
 {
-    ShotCallEngine engine;
-    const auto challenge    = parse_line(CHALLENGE_MODE_START_LINE);
-    const auto paladin      = parse_line(COMBATANT_INFO_PALADIN_LINE);
-    const auto death_knight = parse_line(COMBATANT_INFO_DK_LINE);
-    const auto warlock      = parse_line(COMBATANT_INFO_WARLOCK_LINE);
-    const auto warrior      = parse_line(COMBATANT_INFO_WARRIOR_LINE);
-    const auto shaman       = parse_line(COMBATANT_INFO_SHAMAN_LINE);
-    const auto cast         = parse_line(HIRED_MUSCLE_CAST_LINE);
-    ASSERT_TRUE(challenge.has_value());
-    ASSERT_TRUE(paladin.has_value());
-    ASSERT_TRUE(death_knight.has_value());
-    ASSERT_TRUE(warlock.has_value());
-    ASSERT_TRUE(warrior.has_value());
-    ASSERT_TRUE(shaman.has_value());
-    ASSERT_TRUE(cast.has_value());
-    const auto first_cast = first_cast_for("210269", 463218);
-    ASSERT_TRUE(first_cast.has_value());
+    LogReplay replay;
+    replay.feed({ CHALLENGE_MODE_START_LINE, COMBATANT_INFO_PALADIN_LINE, COMBATANT_INFO_DK_LINE,
+        COMBATANT_INFO_WARLOCK_LINE, COMBATANT_INFO_WARRIOR_LINE, COMBATANT_INFO_SHAMAN_LINE,
+        HIRED_MUSCLE_CAST_LINE });
 
-    engine.handle_event(*challenge);
-    engine.handle_event(*paladin);
-    engine.handle_event(*death_knight);
-    engine.handle_event(*warlock);
-    engine.handle_event(*warrior);
-    engine.handle_event(*shaman);
-    engine.handle_event(*cast);
-
-    const PartyStatus status = engine.party_status();
+    const PartyStatus status = replay.engine.party_status();
     EXPECT_TRUE(status.roster_known);
     EXPECT_TRUE(status.in_run);
     EXPECT_EQ(status.identified, 5);
     EXPECT_EQ(status.expected, 5);
 
-    EXPECT_EQ(engine.dispatch_due(cast->timestamp + *first_cast), 1u);
+    EXPECT_EQ(replay.dispatch_first_keg_after(HIRED_MUSCLE_CAST_LINE), 1u);
 }
