@@ -311,9 +311,8 @@ constexpr std::string_view get_mechanic_name(Mechanic mechanic)
     case Mechanic::Movement:
         return "movement";
     case Mechanic::Awareness:
-        return "awareness";
+        break;
     }
-
     return "awareness";
 }
 

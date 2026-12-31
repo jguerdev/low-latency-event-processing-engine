@@ -3,6 +3,7 @@
 #include <chrono>
 #include <ctime>
 #include <filesystem>
+#include <format>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -10,20 +11,6 @@
 namespace ch = std::chrono;
 
 namespace {
-
-// Formats the scheduled cast time as a UTC timestamp with milliseconds.
-std::string format_scheduled_time(ch::system_clock::time_point due)
-{
-    const auto millis         = ch::duration_cast<ch::milliseconds>(due.time_since_epoch()).count() % 1000;
-    const std::time_t seconds = ch::system_clock::to_time_t(due);
-    std::tm utc { };
-    gmtime_r(&seconds, &utc);
-
-    std::ostringstream formatted;
-    formatted << std::put_time(&utc, "%Y-%m-%d %H:%M:%S") << "." << std::setw(3)
-              << std::setfill('0') << millis;
-    return formatted.str();
-}
 
 const char* origin_name(CallOrigin origin)
 {
@@ -52,13 +39,13 @@ std::string open_output_file(std::ofstream& file)
     return path;
 }
 
-std::function<void(const EngineMessage&)> make_shotcall_writer(std::ofstream& file)
+MessageCallback make_shotcall_writer(std::ofstream& file)
 {
     return [&file](const EngineMessage& message) {
         if (message.type == MessageType::PartyStatus) {
             file << "STATUS " << message.text << "\n";
         } else {
-            file << "[" << format_scheduled_time(message.due) << " UTC] ["
+            file << "[" << std::format("{:%F %T}", ch::floor<ch::milliseconds>(message.due)) << " UTC] ["
                  << origin_name(message.origin) << "] [" << message.mechanic << "] "
                  << message.text;
             if (message.assignment) {

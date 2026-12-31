@@ -1101,7 +1101,7 @@ TEST(Engine, DispatchDue_EnemyDeathLazilyCancelsCalls)
 
 TEST(Engine, DispatchDue_CustomLead)
 {
-    ShotCallEngine engine { ch::milliseconds { 2000 }, ch::milliseconds { 500 } };
+    ShotCallEngine engine { { .call_lead = ch::milliseconds { 2000 }, .late_grace = ch::milliseconds { 500 } } };
     auto now = ch::system_clock::now();
     engine.handle_event(make_challenge_start(now));
     engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
@@ -1114,7 +1114,7 @@ TEST(Engine, DispatchDue_CustomLead)
 
 TEST(Engine, DispatchDue_CustomGrace)
 {
-    ShotCallEngine engine { ch::milliseconds { 1000 }, ch::milliseconds { 100 } };
+    ShotCallEngine engine { { .call_lead = ch::milliseconds { 1000 }, .late_grace = ch::milliseconds { 100 } } };
     auto now = ch::system_clock::now();
     engine.handle_event(make_challenge_start(now));
     engine.handle_event(make_event(EventType::SpellCastSuccess, "Creature-0-0-0-0-216293-ABC", "Mob",
@@ -1139,9 +1139,7 @@ TEST(Engine, ProcessShotcalls_StopsPromptly)
 
 TEST(Engine, ProcessShotcalls_DispatchesEventsFedFromAnotherThread)
 {
-    constexpr ch::milliseconds call_lead  = ch::milliseconds { 2500 };
-    constexpr ch::milliseconds late_grace = ch::minutes { 1 };
-    ShotCallEngine engine { call_lead, late_grace };
+    ShotCallEngine engine { { .late_grace = ch::minutes { 1 } } };
     std::promise<std::string> first_callout;
     auto received = first_callout.get_future();
     engine.set_shotcall_callback([&, delivered = false](const EngineMessage& message) mutable {
@@ -1698,8 +1696,7 @@ TEST(Engine, PartyStatus_StopsWhenIdentifiedMatchesExpectedAndResetsOnRunEnd)
 TEST(Engine, PartyStatus_IntervalIsClamped)
 {
     {
-        ShotCallEngine engine { ch::milliseconds { 2500 }, ch::milliseconds { 1000 },
-            ch::milliseconds { 3000 }, ch::milliseconds { 1000 } };
+        ShotCallEngine engine { { .party_status_interval = ch::milliseconds { 1000 } } };
         auto now = ch::system_clock::now();
         engine.handle_event(make_challenge_start(now));
         engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
@@ -1719,8 +1716,7 @@ TEST(Engine, PartyStatus_IntervalIsClamped)
         EXPECT_EQ(statuses, 1);
     }
     {
-        ShotCallEngine engine { ch::milliseconds { 2500 }, ch::milliseconds { 1000 },
-            ch::milliseconds { 3000 }, ch::milliseconds { 45000 } };
+        ShotCallEngine engine { { .party_status_interval = ch::milliseconds { 45000 } } };
         auto now = ch::system_clock::now();
         engine.handle_event(make_challenge_start(now));
         engine.handle_event(make_event(EventType::SpellCastSuccess, "Player-1-AAA", "Tank", PLAYER_FLAG,
@@ -1789,15 +1785,13 @@ TEST(Engine, PartyStatus_OmitsAdvancedLoggingNoteWhenEnabled)
 
 TEST(Engine, StrictPartySize_EncounterWithFewerPlayersSetsViolation)
 {
-    ShotCallEngine engine { ch::milliseconds { 2500 }, ch::milliseconds { 1000 },
-        ch::milliseconds { 3000 }, ch::milliseconds { 25000 }, true };
+    ShotCallEngine engine { { .strict_party_size = true } };
     auto now = ch::system_clock::now();
 
     engine.handle_event(make_encounter_start(3, now));
     EXPECT_TRUE(engine.strict_party_violation());
 
-    ShotCallEngine valid { ch::milliseconds { 2500 }, ch::milliseconds { 1000 },
-        ch::milliseconds { 3000 }, ch::milliseconds { 25000 }, true };
+    ShotCallEngine valid { { .strict_party_size = true } };
     valid.handle_event(make_encounter_start(5, now));
     EXPECT_FALSE(valid.strict_party_violation());
 }
@@ -1806,8 +1800,7 @@ TEST(Engine, StrictPartySize_SnapshotWithFewerPlayersSetsViolation)
 {
     auto now = ch::system_clock::now();
 
-    ShotCallEngine short_party { ch::milliseconds { 2500 }, ch::milliseconds { 1000 },
-        ch::milliseconds { 3000 }, ch::milliseconds { 25000 }, true };
+    ShotCallEngine short_party { { .strict_party_size = true } };
     short_party.handle_event(make_challenge_start(now));
     short_party.handle_event(make_combatant_info("Player-1-A", 65, now));
     short_party.handle_event(make_combatant_info("Player-1-B", 252, now));
@@ -1818,8 +1811,7 @@ TEST(Engine, StrictPartySize_SnapshotWithFewerPlayersSetsViolation)
         "Player-1-BBB", 6673, "", now + ch::milliseconds { 1 }));
     EXPECT_TRUE(short_party.strict_party_violation());
 
-    ShotCallEngine full_party { ch::milliseconds { 2500 }, ch::milliseconds { 1000 },
-        ch::milliseconds { 3000 }, ch::milliseconds { 25000 }, true };
+    ShotCallEngine full_party { { .strict_party_size = true } };
     full_party.handle_event(make_challenge_start(now));
     full_party.handle_event(make_combatant_info("Player-1-A", 65, now));
     full_party.handle_event(make_combatant_info("Player-1-B", 252, now));

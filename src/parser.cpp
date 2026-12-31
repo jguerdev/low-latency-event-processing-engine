@@ -139,31 +139,37 @@ std::string clean_name(std::string_view field)
     return name;
 }
 
-// Returns the signed timezone offset in minutes, supporting integer and
-// half-hour forms such as "+2", "-5", and "+5.5".
-std::optional<int> parse_timezone_offset(std::string_view text)
+// Removes a leading number and the delimiter after it from the text. Returns nullopt
+// and leaves the text unchanged when either is missing.
+std::optional<unsigned> take_number(std::string_view& text, char delimiter)
 {
-    if (text.size() < 2 || (text.front() != '+' && text.front() != '-')) {
+    unsigned value          = 0;
+    const char* first       = text.data();
+    const char* last        = text.data() + text.size();
+    const auto [ptr, error] = std::from_chars(first, last, value);
+    if (error != std::errc { } || ptr == last || *ptr != delimiter) {
         return std::nullopt;
     }
+    text = { ptr + 1, last };
+    return value;
+}
 
-    const bool negative         = text.front() == '-';
-    std::string_view hours_text = text.substr(1);
-    int half_hour_minutes       = 0;
-    if (hours_text.size() > 2 && hours_text.substr(hours_text.size() - 2) == ".5") {
-        half_hour_minutes = 30;
-        hours_text        = hours_text.substr(0, hours_text.size() - 2);
+// Returns the signed offset in minutes for text that starts with a sign, supporting
+// integer and half-hour forms such as "+2", "-5", and "+5.5".
+std::optional<int> parse_timezone_offset(std::string_view text)
+{
+    const int sign = text.front() == '-' ? -1 : 1;
+    text.remove_prefix(1);
+    const bool has_half_hour = text.ends_with(".5");
+    if (has_half_hour) {
+        text.remove_suffix(2);
     }
 
-    const auto hours = parse_uint(hours_text);
+    const auto hours = parse_uint(text);
     if (!hours || *hours > 14) {
         return std::nullopt;
     }
-
-    int offset_minutes = *hours * 60 + half_hour_minutes;
-    if (negative) {
-        offset_minutes = -offset_minutes;
-    }
+    const int offset_minutes = sign * (*hours * 60 + (has_half_hour ? 30 : 0));
     if (offset_minutes < -12 * 60 || offset_minutes > 14 * 60) {
         return std::nullopt;
     }
@@ -176,20 +182,13 @@ int parse_spec_id(std::string_view line, const Fields& fields)
 {
     const std::size_t anchor = line.find("[(");
     if (anchor != std::string_view::npos) {
-        std::size_t end = anchor;
-        if (end > 0 && line[end - 1] == ',') {
-            --end;
+        std::string_view before = line.substr(0, anchor);
+        if (before.ends_with(',')) {
+            before.remove_suffix(1);
         }
-
-        std::size_t begin = end;
-        while (begin > 0 && line[begin - 1] >= '0' && line[begin - 1] <= '9') {
-            --begin;
-        }
-
-        if (begin < end) {
-            if (const auto spec = parse_uint(line.substr(begin, end - begin))) {
-                return *spec;
-            }
+        before.remove_prefix(before.find_last_not_of("0123456789") + 1);
+        if (const auto spec = parse_uint(before)) {
+            return *spec;
         }
     }
 
@@ -200,59 +199,32 @@ int parse_spec_id(std::string_view line, const Fields& fields)
 
 std::optional<TimePoint> parse_timestamp(std::string_view timestamp)
 {
-    constexpr std::size_t npos = std::string_view::npos;
-
     const std::size_t offset_pos = timestamp.find_last_of("+-");
-    if (offset_pos == npos || offset_pos == 0) {
+    if (offset_pos == std::string_view::npos) {
         return std::nullopt;
     }
 
-    const auto offset_minutes = parse_timezone_offset(timestamp.substr(offset_pos));
-    if (!offset_minutes) {
+    std::string_view remaining = timestamp.substr(0, offset_pos);
+    const auto offset_minutes  = parse_timezone_offset(timestamp.substr(offset_pos));
+    const auto month           = take_number(remaining, '/');
+    const auto day             = take_number(remaining, '/');
+    const auto year            = take_number(remaining, ' ');
+    const auto hour            = take_number(remaining, ':');
+    const auto minute          = take_number(remaining, ':');
+    const auto second          = take_number(remaining, '.');
+    const auto milliseconds    = parse_uint(remaining);
+    if (!offset_minutes || !month || !day || !year || !hour || !minute || !second || !milliseconds) {
         return std::nullopt;
     }
 
-    const std::string_view main = timestamp.substr(0, offset_pos);
-    const std::size_t dot_pos   = main.find('.');
-    const std::size_t space_pos = main.find(' ');
-    if (dot_pos == npos || space_pos == npos || space_pos > dot_pos) {
-        return std::nullopt;
-    }
-
-    const std::string_view date = main.substr(0, space_pos);
-    const std::string_view time = main.substr(space_pos + 1, dot_pos - space_pos - 1);
-    const auto milliseconds     = parse_uint(main.substr(dot_pos + 1));
-    if (!milliseconds || *milliseconds > 999) {
-        return std::nullopt;
-    }
-
-    const std::size_t first_slash = date.find('/');
-    const std::size_t second_slash
-        = first_slash == npos ? npos : date.find('/', first_slash + 1);
-    const std::size_t first_colon = time.find(':');
-    const std::size_t second_colon
-        = first_colon == npos ? npos : time.find(':', first_colon + 1);
-    if (first_slash == npos || second_slash == npos || first_colon == npos || second_colon == npos) {
-        return std::nullopt;
-    }
-
-    const auto month  = parse_uint(date.substr(0, first_slash));
-    const auto day    = parse_uint(date.substr(first_slash + 1, second_slash - first_slash - 1));
-    const auto year   = parse_uint(date.substr(second_slash + 1));
-    const auto hour   = parse_uint(time.substr(0, first_colon));
-    const auto minute = parse_uint(time.substr(first_colon + 1, second_colon - first_colon - 1));
-    const auto second = parse_uint(time.substr(second_colon + 1));
-    if (!month || !day || !year || !hour || !minute || !second) {
-        return std::nullopt;
-    }
-    constexpr int last_year_in_nanoseconds = 2261;
+    constexpr unsigned last_year_in_nanoseconds = 2261;
     if (*year < 1970 || *year > last_year_in_nanoseconds || *month > 12 || *day > 31 || *hour > 23
-        || *minute > 59 || *second > 59) {
+        || *minute > 59 || *second > 59 || *milliseconds > 999) {
         return std::nullopt;
     }
 
-    const ch::year_month_day date_parts { ch::year { *year },
-        ch::month { static_cast<unsigned>(*month) }, ch::day { static_cast<unsigned>(*day) } };
+    const ch::year_month_day date_parts { ch::year { static_cast<int>(*year) },
+        ch::month { *month }, ch::day { *day } };
     if (!date_parts.ok()) {
         return std::nullopt;
     }
@@ -265,10 +237,6 @@ std::optional<TimePoint> parse_timestamp(std::string_view timestamp)
 
 std::optional<CombatEvent> parse_line(std::string_view line)
 {
-    if (line.empty()) {
-        return std::nullopt;
-    }
-
     const Fields fields         = split_fields(line);
     const std::string_view head = fields[0];
     const std::size_t separator = head.find("  ");
@@ -289,11 +257,11 @@ std::optional<CombatEvent> parse_line(std::string_view line)
     CombatEvent event;
     event.time_stamp   = *timestamp;
     event.type         = parse_event_type(event_name);
-    event.source_id    = std::string { fields[1] };
+    event.source_id    = fields[1];
     event.name         = clean_name(fields[2]);
     event.target_name  = clean_name(fields[6]);
     event.source_flags = parse_hex(fields[3]);
-    event.target_id    = std::string { fields[5] };
+    event.target_id    = fields[5];
     event.npc_id       = extract_npc_id(fields[1]);
 
     const auto number_at = [&fields](std::size_t index) {

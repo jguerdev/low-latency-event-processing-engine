@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iostream>
 #include <thread>
+#include <utility>
 
 volatile std::sig_atomic_t stop_requested = 0;
 
@@ -23,20 +24,36 @@ void handle_log_line(std::string& line, ShotCallEngine& engine)
     }
 }
 
+// Opens the newest log when it isn't the current one; returns whether it switched.
+bool switch_to_newer_log(
+    const std::string& directory, std::string& current_file, std::ifstream& log_file)
+{
+    const std::string latest = select_latest_log(directory, current_file);
+    if (latest.empty() || latest == current_file) {
+        return false;
+    }
+    std::ifstream newer_log { latest };
+    if (!newer_log.is_open()) {
+        return false;
+    }
+    log_file     = std::move(newer_log);
+    current_file = latest;
+    std::cout << "Switched to new combat log: " << current_file << std::endl;
+    return true;
+}
+
 } // namespace
 
 std::string select_latest_log(const std::string& directory, const std::string& current_path)
 {
     namespace fs = std::filesystem;
 
-    std::string latest_file;
-    fs::file_time_type latest_time;
-    bool found = false;
-
-    if (!fs::exists(directory) || !fs::is_directory(directory)) {
+    if (!fs::is_directory(directory)) {
         return { };
     }
 
+    std::string latest_file;
+    fs::file_time_type latest_time;
     for (const auto& entry : fs::directory_iterator(directory)) {
         if (!entry.is_regular_file()) {
             continue;
@@ -48,16 +65,12 @@ std::string select_latest_log(const std::string& directory, const std::string& c
         }
 
         const auto file_time = entry.last_write_time();
-        if (!found || file_time > latest_time) {
+        if (latest_file.empty() || file_time > latest_time) {
             latest_time = file_time;
             latest_file = entry.path().string();
-            found       = true;
         }
     }
 
-    if (!found) {
-        return { };
-    }
     if (latest_file == current_path) {
         return current_path;
     }
@@ -68,7 +81,7 @@ std::string get_latest_combat_log(const std::string& logs_directory)
 {
     namespace fs = std::filesystem;
 
-    if (!fs::exists(logs_directory) || !fs::is_directory(logs_directory)) {
+    if (!fs::is_directory(logs_directory)) {
         std::cerr << "Logs directory does not exist: " << logs_directory << std::endl;
         return "";
     }
@@ -119,16 +132,9 @@ void monitor_file(const std::string& directory, const std::string& initial_file,
 
         const auto now = ch::steady_clock::now();
         if (now - last_rotation_check >= ch::seconds { 2 }) {
-            last_rotation_check      = now;
-            const std::string latest = select_latest_log(directory, current_file);
-            if (!latest.empty() && latest != current_file) {
-                std::ifstream rotated { latest };
-                if (rotated.is_open()) {
-                    log_file     = std::move(rotated);
-                    current_file = latest;
-                    std::cout << "Switched to new combat log: " << current_file << std::endl;
-                    continue;
-                }
+            last_rotation_check = now;
+            if (switch_to_newer_log(directory, current_file, log_file)) {
+                continue;
             }
         }
 

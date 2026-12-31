@@ -1,6 +1,7 @@
 #include "protocol.h"
 
 #include <chrono>
+#include <format>
 #include <string>
 #include <string_view>
 
@@ -11,8 +12,6 @@ namespace {
 // Escapes a string for use inside a JSON double-quoted value.
 std::string escape_json(std::string_view text)
 {
-    constexpr std::string_view hex_digits = "0123456789abcdef";
-
     std::string escaped;
     escaped.reserve(text.size());
     for (const char character : text) {
@@ -40,10 +39,7 @@ std::string escape_json(std::string_view text)
             break;
         default:
             if (static_cast<unsigned char>(character) < 0x20) {
-                const auto value = static_cast<unsigned int>(static_cast<unsigned char>(character));
-                escaped += "\\u00";
-                escaped += hex_digits[(value >> 4U) & 0x0FU];
-                escaped += hex_digits[value & 0x0FU];
+                escaped += std::format("\\u{:04x}", static_cast<unsigned char>(character));
             } else {
                 escaped += character;
             }
@@ -57,15 +53,17 @@ std::string escape_json(std::string_view text)
 std::string serialize_message(const EngineMessage& message)
 {
     if (message.type == MessageType::PartyStatus) {
-        return "{\"v\":1,\"type\":\"party_status\",\"text\":\"" + escape_json(message.text)
-            + "\"}\n";
+        return std::format(
+            R"({{"v":1,"type":"party_status","text":"{}"}})"
+            "\n",
+            escape_json(message.text));
     }
 
     const auto due_ms
         = ch::duration_cast<ch::milliseconds>(message.due.time_since_epoch()).count();
-    return "{\"v\":1,\"type\":\"shotcall\",\"text\":\"" + escape_json(message.text)
-        + "\",\"enemy\":\"" + escape_json(message.enemy_guid) + "\",\"spell\":"
-        + std::to_string(message.spell_id) + ",\"mechanic\":\"" + escape_json(message.mechanic)
-        + "\",\"due_ms\":" + std::to_string(due_ms) + ",\"call_id\":"
-        + std::to_string(message.call_id) + "}\n";
+    return std::format(
+        R"({{"v":1,"type":"shotcall","text":"{}","enemy":"{}","spell":{},"mechanic":"{}","due_ms":{},"call_id":{}}})"
+        "\n",
+        escape_json(message.text), escape_json(message.enemy_guid), message.spell_id,
+        message.mechanic, due_ms, message.call_id);
 }
