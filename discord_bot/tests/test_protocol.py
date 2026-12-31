@@ -1,5 +1,3 @@
-"""Protocol helpers: framing, staleness, routing, and the identify map."""
-
 import protocol
 
 
@@ -50,8 +48,8 @@ def test_route_by_type():
 
 
 def test_identify_spells_cover_every_class():
-    assert len(protocol.IDENTIFY_SPELLS) == 13
-    assert all(spells for spells in protocol.IDENTIFY_SPELLS.values())
-    assert "Warrior" in protocol.IDENTIFY_SPELLS
-    assert any("Battle Shout" in spell for spell in protocol.IDENTIFY_SPELLS["Warrior"])
-    assert any("Mark of the Wild" in spell for spell in protocol.IDENTIFY_SPELLS["Druid"])
+    assert len(protocol.ENGINE_IDENTIFYING_SPELLS) == 13
+    assert all(spells for spells in protocol.ENGINE_IDENTIFYING_SPELLS.values())
+    assert "Warrior" in protocol.ENGINE_IDENTIFYING_SPELLS
+    assert any("Battle Shout" in spell for spell in protocol.ENGINE_IDENTIFYING_SPELLS["Warrior"])
+    assert any("Mark of the Wild" in spell for spell in protocol.ENGINE_IDENTIFYING_SPELLS["Druid"])

@@ -1,19 +1,3 @@
-"""Discord bot that receives engine messages over TCP and plays shotcalls as
-TTS audio in a voice channel using Piper.
-
-Required environment variable:
-    DISCORD_BOT_TOKEN
-
-Optional environment variables:
-    SHOTCALL_HOST (default 127.0.0.1)
-    SHOTCALL_PORT (default 9999)
-    SHOTCALL_STALE_GRACE_MS (default 2000)
-    SHOTCALL_STATUS_CHANNEL_ID
-    SHOTCALL_STATUS_TTS (set to 1 to also speak status updates)
-
-FFmpeg must be installed and on PATH for voice playback.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -53,7 +37,7 @@ def int_env(name: str, default: int) -> int:
 DISCORD_BOT_TOKEN = require_env("DISCORD_BOT_TOKEN")
 HOST = os.environ.get("SHOTCALL_HOST", "127.0.0.1")
 PORT = int_env("SHOTCALL_PORT", 9999)
-STALE_GRACE_MS = int_env("SHOTCALL_STALE_GRACE_MS", protocol.DEFAULT_GRACE_MS)
+STALE_GRACE_MS = int_env("SHOTCALL_STALE_GRACE_MS", protocol.DEFAULT_STALE_GRACE_MS)
 STATUS_CHANNEL_ID = int_env("SHOTCALL_STATUS_CHANNEL_ID", 0)
 STATUS_TTS = os.environ.get("SHOTCALL_STATUS_TTS", "0") == "1"
 
@@ -62,9 +46,11 @@ intents.message_content = True
 intents.voice_states = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 
+MAX_SPOKEN_CHARACTERS = 500
+PREVIEW_CHARACTERS = 50
 VOICES_DIRECTORY = Path(__file__).with_name("voices")
 current_voice = "en_US-ljspeech-medium"
-tts_queue: asyncio.Queue = asyncio.Queue()
+callout_queue: asyncio.Queue[str] = asyncio.Queue()
 background_tasks: set[asyncio.Task] = set()
 last_joined_channel_id = 0
 
@@ -90,49 +76,35 @@ def generate_audio(text: str) -> bytes:
     return audio.getvalue()
 
 
-def active_voice_client() -> discord.VoiceClient | None:
-    """Returns the first connected voice client, if any."""
-    for voice_client in bot.voice_clients:
-        if voice_client.is_connected():
-            return voice_client
-    return None
-
-
 async def play_tts(text: str) -> None:
-    """Generates and plays one line, waiting for playback to finish."""
-    voice_client = active_voice_client()
+    """Speaks text in the connected voice channel, waiting for playback to finish."""
+    voice_client = next((client for client in bot.voice_clients if client.is_connected()), None)
     if voice_client is None:
         print("Warning: bot is not connected to a voice channel; dropping callout")
         return
 
     audio = io.BytesIO(await asyncio.to_thread(generate_audio, text))
     finished = asyncio.Event()
-
-    def after_playback(error: Exception | None) -> None:
-        bot.loop.call_soon_threadsafe(finished.set)
-
-    voice_client.play(discord.FFmpegPCMAudio(audio, pipe=True), after=after_playback)
+    voice_client.play(
+        discord.FFmpegPCMAudio(audio, pipe=True),
+        after=lambda error: bot.loop.call_soon_threadsafe(finished.set),
+    )
     await finished.wait()
 
 
 async def playback_consumer() -> None:
-    """Plays queued shotcalls one at a time."""
+    """Speaks queued callouts one at a time; a failed callout doesn't stop the rest."""
     while True:
-        message = await tts_queue.get()
+        text = await callout_queue.get()
         try:
-            await play_tts(message["text"])
+            await play_tts(text)
         except Exception as error:
             print(f"Error: could not speak a callout: {error!r}", file=sys.stderr)
 
 
-def resolve_status_channel() -> discord.abc.Messageable | None:
-    """Returns the configured status channel, or the last joined text channel."""
-    return bot.get_channel(STATUS_CHANNEL_ID) or bot.get_channel(last_joined_channel_id)
-
-
 async def publish_status(text: str) -> None:
-    """Sends a status update to the channel, or prints it when unset."""
-    channel = resolve_status_channel()
+    """Sends a status to the configured channel or the last one used by !join, else prints it."""
+    channel = bot.get_channel(STATUS_CHANNEL_ID) or bot.get_channel(last_joined_channel_id)
     if channel is None:
         print(f"STATUS {text}")
         return
@@ -147,13 +119,12 @@ def start_task(coroutine: Coroutine) -> None:
 
 
 def handle_incoming(message: dict) -> None:
-    """Queues one fresh message; runs on the bot event loop."""
-    if protocol.route(message) == "tts":
-        tts_queue.put_nowait(message)
-        return
-    start_task(publish_status(message["text"]))
-    if STATUS_TTS:
-        tts_queue.put_nowait(message)
+    """Queues a shotcall to be spoken, or publishes a status; runs on the bot event loop."""
+    is_status = protocol.route(message) == "channel"
+    if is_status:
+        start_task(publish_status(message["text"]))
+    if STATUS_TTS or not is_status:
+        callout_queue.put_nowait(message["text"])
 
 
 async def receive_messages(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -185,23 +156,25 @@ async def on_ready() -> None:
 async def join(ctx) -> None:
     """Join the voice channel you're in"""
     global last_joined_channel_id
-    if ctx.author.voice:
-        channel = ctx.author.voice.channel
-        await channel.connect()
-        last_joined_channel_id = ctx.channel.id
-        await ctx.send(f"Joined {channel.name}!")
-    else:
+    if not ctx.author.voice:
         await ctx.send("You need to be in a voice channel!")
+        return
+
+    voice_channel = ctx.author.voice.channel
+    await voice_channel.connect()
+    last_joined_channel_id = ctx.channel.id
+    await ctx.send(f"Joined {voice_channel.name}!")
 
 
 @bot.command()
 async def leave(ctx) -> None:
     """Leave the voice channel"""
-    if ctx.voice_client:
-        await ctx.voice_client.disconnect()
-        await ctx.send("Left the voice channel!")
-    else:
+    if not ctx.voice_client:
         await ctx.send("I'm not in a voice channel!")
+        return
+
+    await ctx.voice_client.disconnect()
+    await ctx.send("Left the voice channel!")
 
 
 @bot.command()
@@ -211,12 +184,13 @@ async def say(ctx, *, text: str) -> None:
         await ctx.send("I'm not in a voice channel! Use !join first.")
         return
 
-    if len(text) > 500:
-        await ctx.send("Text too long! Max 500 characters.")
+    if len(text) > MAX_SPOKEN_CHARACTERS:
+        await ctx.send(f"Text too long! Max {MAX_SPOKEN_CHARACTERS} characters.")
         return
 
-    await ctx.send(f"Speaking: *{text[:50]}{'...' if len(text) > 50 else ''}*")
-    tts_queue.put_nowait({"type": "shotcall", "text": text})
+    ellipsis = "..." if len(text) > PREVIEW_CHARACTERS else ""
+    await ctx.send(f"Speaking: *{text[:PREVIEW_CHARACTERS]}{ellipsis}*")
+    callout_queue.put_nowait(text)
 
 
 @bot.command()
@@ -224,7 +198,7 @@ async def identify(ctx) -> None:
     """List the spells that identify each class"""
     lines = [
         f"**{class_name}**: {', '.join(spells)}"
-        for class_name, spells in protocol.IDENTIFY_SPELLS.items()
+        for class_name, spells in protocol.ENGINE_IDENTIFYING_SPELLS.items()
     ]
     await ctx.send(
         "Class-identifying spells:\n"

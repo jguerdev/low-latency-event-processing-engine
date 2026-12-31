@@ -1,19 +1,12 @@
-"""Pure helpers for the engine delivery protocol.
-
-The C++ engine sends newline-framed JSON over TCP. These helpers parse frames,
-decide whether a shotcall is still fresh enough to speak, and route messages.
-"""
-
 from __future__ import annotations
 
 import json
 import time
 from typing import Any, Final
 
-DEFAULT_GRACE_MS: Final = 2000
+DEFAULT_STALE_GRACE_MS: Final = 2000
 
-# Mirror of Constants::identifying_spells, grouped by class.
-IDENTIFY_SPELLS: Final[dict[str, tuple[str, ...]]] = {
+ENGINE_IDENTIFYING_SPELLS: Final[dict[str, tuple[str, ...]]] = {
     "Death Knight": ("Death's Advance (48265)", "Anti-Magic Shell (48707)"),
     "Demon Hunter": ("Immolation Aura (258920)", "Vengeful Retreat (198793)"),
     "Druid": ("Mark of the Wild (1126)", "Regrowth (8936)"),
@@ -39,29 +32,26 @@ def now_ms() -> int:
 
 def parse_message(line: str) -> dict[str, Any] | None:
     """Parses one frame; returns None for malformed or unknown messages."""
-    if not line.strip():
-        return None
     try:
         message = json.loads(line)
     except json.JSONDecodeError:
         return None
-    if not isinstance(message, dict):
-        return None
-    if message.get("type") not in _VALID_TYPES:
-        return None
-    if not isinstance(message.get("text"), str):
-        return None
-    return message
+    is_valid = (
+        isinstance(message, dict)
+        and message.get("type") in _VALID_TYPES
+        and isinstance(message.get("text"), str)
+    )
+    return message if is_valid else None
 
 
-def is_stale(message: dict[str, Any], now_ms: int, grace_ms: int = DEFAULT_GRACE_MS) -> bool:
-    """True when a shotcall's predicted cast is past now plus the grace window."""
+def is_stale(message: dict[str, Any], current_ms: int, grace_ms: int) -> bool:
+    """True when a shotcall's predicted cast is over by more than the grace period, or unknown."""
     if message.get("type") != "shotcall":
         return False
     due_ms = message.get("due_ms")
     if isinstance(due_ms, bool) or not isinstance(due_ms, (int, float)):
         return True
-    return now_ms > due_ms + grace_ms
+    return current_ms > due_ms + grace_ms
 
 
 def route(message: dict[str, Any]) -> str:
